@@ -16,9 +16,6 @@ namespace sd::formats
 {
     namespace
     {
-        // The HRESULT WIC gives for a file it can't read (WINCODEC_ERR_BADIMAGE).
-        constexpr HRESULT kBadImage = static_cast<HRESULT>(0x88982F60u);
-
         void AddSystemFonts()
         {
             static std::once_flag once;
@@ -87,7 +84,7 @@ namespace sd::formats
         if (!ReadFileBytes(path, bytes, nullptr, kMaxImageFileBytes))
             return platform::LastErrorCode();
         if (bytes.size() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
-            return Gunzip(bytes, text) ? S_OK : kBadImage;
+            return Gunzip(bytes, text) ? S_OK : WINCODEC_ERR_BADIMAGE;
         text.assign(bytes.begin(), bytes.end());
         return S_OK;
     }

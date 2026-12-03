@@ -17,10 +17,13 @@ namespace sd::formats
     struct Decoded
     {
         Image image;
+        uint32_t width = 0, height = 0;   // the size stored in the file, when `image` was decoded smaller
         double dpiX = 0, dpiY = 0;
         int orientation = 1;
     };
 
+    // The stored size and EXIF orientation from a JPEG's header, without decoding it.
+    bool ReadJpegSize(std::span<const uint8_t> bytes, uint32_t& width, uint32_t& height, int& orientation);
     // JPEG (libjpeg-turbo). When `minWidth` and `minHeight` are given, the picture may be decoded
     // smaller, by a power of two down to 1/8 (the DCT scales it at no cost), as long as it stays at
     // least that big: what WIC's decoder does for the first shrink of a recipe.
@@ -51,6 +54,6 @@ namespace sd::formats
     // Is a picture stored with this orientation turned on its side (5 to 8)?
     constexpr bool StoredSideways(int orientation) { return orientation >= 5 && orientation <= 8; }
 
-    // The codecs' failure, as the HRESULT WIC gives for a file it can't read.
-    inline constexpr HRESULT kBadImage = static_cast<HRESULT>(0x88982F60u);   // WINCODEC_ERR_BADIMAGE
+    // The codecs' failure, as WIC reports a file it can't read.
+    inline constexpr HRESULT kBadImage = WINCODEC_ERR_BADIMAGE;
 }
