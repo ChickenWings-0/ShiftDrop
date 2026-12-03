@@ -64,7 +64,7 @@ extern "C" int renameat2(int olddirfd, const char* oldpath, int newdirfd, const 
     return real(olddirfd, oldpath, newdirfd, newpath, flags);
 }
 
-extern "C" ssize_t copy_file_range(int infd, off_t* pinoff, int outfd, off_t* poutoff, size_t length, unsigned int flags) noexcept
+extern "C" ssize_t copy_file_range(int infd, off_t* pinoff, int outfd, off_t* poutoff, size_t length, unsigned int flags)
 {
     if (g_noKernelCopy)
     {

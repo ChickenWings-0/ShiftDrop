@@ -43,6 +43,7 @@ add_library(shiftdrop_core STATIC
   src/FormatText.cpp
   src/HistoryStore.cpp
   src/HistoryView.cpp
+  src/ImageRecipe.cpp
   src/JobQueue.cpp
   src/Media.cpp
   src/ModuleRegistry.cpp
@@ -66,6 +67,7 @@ add_library(shiftdrop_core STATIC
   src/docs/Pages.cpp
   src/docs/PlainText.cpp
   src/docs/Zip.cpp
+  src/formats/Pixels.cpp
   src/inspect/Metadata.cpp
   src/inspect/ProbeReport.cpp
   src/keyboard/KeyNav.cpp
@@ -96,6 +98,7 @@ add_library(shiftdrop_core STATIC
   src/videotools/VideoTools.cpp
   # The Linux versions of Windows files (named after them) and of src/platform/win/
   src/platform/linux/AccentColour.cpp
+  src/platform/linux/Bmp.cpp
   src/platform/linux/Clock.cpp
   src/platform/linux/Errors.cpp
   src/platform/linux/FileIo.cpp
@@ -105,8 +108,10 @@ add_library(shiftdrop_core STATIC
   src/platform/linux/Log.cpp
   src/platform/linux/Modules.cpp
   src/platform/linux/OpenFile.cpp
+  src/platform/linux/Orientation.cpp
   src/platform/linux/PathUtil.cpp
   src/platform/linux/Process.cpp
+  src/platform/linux/Resize.cpp
   src/platform/linux/SecureWipe.cpp
   src/platform/linux/SettingsPath.cpp
   src/platform/linux/Staging.cpp
@@ -149,6 +154,7 @@ if(SHIFTDROP_TESTS)
     # Windows' are in tests/platform/win
     tests/platform/linux/LinuxHelperTests.cpp
     tests/platform/linux/LinuxHistoryTests.cpp
+    tests/platform/linux/LinuxImageTests.cpp
     tests/platform/linux/LinuxOutputPathTests.cpp
     tests/platform/linux/LinuxPlatformTests.cpp
     tests/platform/linux/LinuxRecipeTests.cpp
