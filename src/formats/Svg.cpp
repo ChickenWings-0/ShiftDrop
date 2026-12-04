@@ -1,6 +1,5 @@
 #include "formats/Svg.h"
 #include "FileIo.h"
-#include "Utf.h"
 #include "platform/Errors.h"
 #include "platform/SvgFonts.h"
 
