@@ -9,8 +9,8 @@
 #include "Log.h"
 #include "OutputPath.h"
 #include "PathUtil.h"
+#include "Strings.h"
 #include "formats/Avif.h"
-#include "formats/Svg.h"
 #include "platform/Errors.h"
 #include "platform/linux/ImageCodecs.h"
 
@@ -20,82 +20,7 @@ namespace sd
 {
     namespace
     {
-        // The source types each decoder reads, as WIC lists its decoders' extensions.
-        struct Reader
-        {
-            const wchar_t* extensions;
-            const wchar_t* name;
-        };
-        constexpr Reader kReaders[] = {
-            { L".jpg.jpeg.jpe.jfif", L"JPEG (libjpeg-turbo)" },
-            { L".png", L"PNG (libpng)" },
-            { L".webp", L"WebP (libwebp)" },
-            { L".avif", L"AVIF (libavif)" },
-            { L".svg.svgz", L"SVG (lunasvg)" },
-            { L".tif.tiff", L"TIFF (libtiff)" },
-            { L".gif", L"GIF (giflib)" },
-            { L".bmp.dib", L"BMP" },
-        };
-
-        bool Lists(const wchar_t* extensions, const std::wstring& ext)
-        {
-            for (std::wstring_view all = extensions; !all.empty();)
-            {
-                const auto next = all.find(L'.', 1);
-                if (all.substr(0, next) == ext)
-                    return true;
-                all = next == std::wstring_view::npos ? std::wstring_view() : all.substr(next);
-            }
-            return false;
-        }
-
-        bool IsAny(const std::wstring& ext, const wchar_t* extensions) { return Lists(extensions, ext); }
-
-        HRESULT Decode(const std::wstring& source, const std::wstring& ext, const Recipe& recipe, formats::Decoded& out, std::wstring& error)
-        {
-            std::vector<uint8_t> bytes;
-            std::wstring why;
-            if (IsAny(ext, L".svg.svgz"))
-            {
-                std::string text;
-                if (const HRESULT hr = formats::ReadSvgText(source, text); FAILED(hr))
-                    return hr;
-                return formats::RenderSvg(text.data(), text.size(), out.image, error);
-            }
-            if (!ReadFileBytes(source, bytes, &why, formats::kMaxImageFileBytes))
-            {
-                const HRESULT hr = platform::LastErrorCode();
-                error = why;
-                return FAILED(hr) ? hr : E_FAIL;
-            }
-            if (IsAny(ext, L".jpg.jpeg.jpe.jfif"))
-            {
-                // A JPEG is decoded straight at a smaller size that still covers the recipe's first shrink.
-                uint32_t w = 0, h = 0, tw = 0, th = 0;
-                int orientation = 1;
-                if (formats::ReadJpegSize(bytes, w, h, orientation))
-                {
-                    const bool sideways = formats::StoredSideways(orientation);
-                    if (FirstShrink(recipe, sideways ? h : w, sideways ? w : h, sideways, tw, th))
-                        return formats::DecodeJpeg(bytes, tw, th, out, error);
-                }
-                return formats::DecodeJpeg(bytes, 0, 0, out, error);
-            }
-            if (ext == L".png")
-                return formats::DecodePng(bytes, out, error);
-            if (ext == L".webp")
-                return formats::DecodeWebP(bytes, out, error);
-            if (ext == L".avif")
-                return formats::DecodeAvif(bytes.data(), bytes.size(), out.image, error);   // upright already
-            if (IsAny(ext, L".tif.tiff"))
-                return formats::DecodeTiff(bytes, out, error);
-            if (ext == L".gif")
-                return formats::DecodeGif(bytes, out, error);
-            if (IsAny(ext, L".bmp.dib"))
-                return formats::DecodeBmp(bytes, out, error);
-            error = std::format(L"no image decoder for '{}' on this PC", ext);
-            return E_NOTIMPL;
-        }
+        bool IsHeic(const std::wstring& ext) { return HasExtToken(L".heic.heif.hif", ext); }
 
         // `image` in `format`, at `quality` for the lossy ones; the resolution goes with the formats
         // that store one, as WIC's encoders keep it.
@@ -212,7 +137,7 @@ namespace sd
     ImageCodecs::ImageCodecs()
     {
         m_summary = L"decoders:";
-        for (const auto& reader : kReaders)
+        for (const auto& reader : formats::ImageReaders())
         {
             for (std::wstring_view all = reader.extensions; !all.empty();)
             {
@@ -230,19 +155,19 @@ namespace sd
     bool ImageCodecs::IsImage(const std::wstring& ext) const
     {
         // HEIC is an image type the recipes are for, though Linux can't open it yet.
-        return CanDecode(ext) || IsAny(ext, L".heic.heif.hif");
+        return CanDecode(ext) || IsHeic(ext);
     }
 
     std::wstring ImageCodecs::WhyNotDecodable(const std::wstring& ext) const
     {
-        if (IsAny(ext, L".heic.heif.hif"))
+        if (IsHeic(ext))
             return L"HEIC photos can't be opened on Linux yet";
         return std::format(L"no image decoder for '{}' on this PC", ext);
     }
 
     std::wstring ImageCodecs::MissingCodecLabel(const std::wstring& ext) const
     {
-        return !CanDecode(ext) && IsAny(ext, L".heic.heif.hif") ? L"HEIC isn't supported on Linux yet" : std::wstring();
+        return !CanDecode(ext) && IsHeic(ext) ? L"HEIC isn't supported on Linux yet" : std::wstring();
     }
 
     bool ImageCodecs::CanEncode(const ImageFormatInfo& format, std::wstring* why) const { return CanWrite(format, why); }
@@ -267,8 +192,18 @@ namespace sd
         // 1. Decode (the first frame or page: animated GIF and multi-page TIFF are first frame only for now).
         formats::Decoded decoded;
         {
+            // A JPEG is decoded straight at a smaller size that still covers the recipe's first shrink.
+            const auto firstShrink = [&](uint32_t storedW, uint32_t storedH, int orientation, uint32_t& minW, uint32_t& minH) {
+                const bool sideways = formats::StoredSideways(orientation);
+                UINT tw = 0, th = 0;
+                if (!FirstShrink(recipe, sideways ? storedH : storedW, sideways ? storedW : storedH, sideways, tw, th))
+                    return false;
+                minW = tw;
+                minH = th;
+                return true;
+            };
             std::wstring why;
-            if (const HRESULT hr = Decode(source, LowerExtension(source), recipe, decoded, why); FAILED(hr))
+            if (const HRESULT hr = formats::DecodeFile(source, decoded, why, firstShrink); FAILED(hr))
             {
                 error = why.empty() ? std::format(L"decode: {}", HResultText(hr)) : L"decode: " + why;
                 return hr;

@@ -117,6 +117,7 @@ add_library(shiftdrop_core STATIC
   src/platform/linux/FormatHooks.cpp
   src/platform/linux/Gif.cpp
   src/platform/linux/Hash.cpp
+  src/platform/linux/ImageFiles.cpp
   src/platform/linux/ImagePipeline.cpp
   src/platform/linux/Ini.cpp
   src/platform/linux/Jpeg.cpp
@@ -179,10 +180,12 @@ if(SHIFTDROP_TESTS)
     tests/PlatformTests.cpp   # the platform seams (src/platform), the same tests as on Windows
     # Linux's own cases where the rules differ (POSIX paths, the XDG folders, no feature modules yet);
     # Windows' are in tests/platform/win
+    tests/platform/linux/LinuxCodecTests.cpp
     tests/platform/linux/LinuxHelperTests.cpp
     tests/platform/linux/LinuxHistoryTests.cpp
     tests/platform/linux/LinuxImageTests.cpp
     tests/platform/linux/LinuxOutputPathTests.cpp
+    tests/platform/linux/LinuxPipelineTests.cpp
     tests/platform/linux/LinuxPlatformTests.cpp
     tests/platform/linux/LinuxRecipeTests.cpp
     tests/platform/linux/LinuxTestMain.cpp   # what TestMain.cpp needs from Windows' SandboxTests.cpp

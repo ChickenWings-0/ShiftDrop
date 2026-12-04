@@ -3,6 +3,7 @@
 #include "platform/WinTypes.h"
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,6 +22,22 @@ namespace sd::formats
         double dpiX = 0, dpiY = 0;
         int orientation = 1;
     };
+
+    // The types DecodeFile reads (".jpg.jpeg.jpe.jfif"...), each with what reads it, as WIC lists its
+    // decoders.
+    struct ImageReader
+    {
+        const wchar_t* extensions;
+        const wchar_t* name;
+    };
+    std::span<const ImageReader> ImageReaders();
+
+    // Asked, from a JPEG's stored size and orientation, for the smallest size it may be decoded at
+    // (DecodeJpeg's minWidth and minHeight); false to decode it whole.
+    using DecodeSize = std::function<bool(uint32_t width, uint32_t height, int orientation, uint32_t& minWidth, uint32_t& minHeight)>;
+    // A picture file, by its extension: the first frame or page, as it is stored (`orientation` says
+    // how to turn it upright; AVIF and SVG come upright already).
+    HRESULT DecodeFile(const std::wstring& path, Decoded& out, std::wstring& error, const DecodeSize& shrink = {});
 
     // The stored size and EXIF orientation from a JPEG's header, without decoding it.
     bool ReadJpegSize(std::span<const uint8_t> bytes, uint32_t& width, uint32_t& height, int& orientation);
