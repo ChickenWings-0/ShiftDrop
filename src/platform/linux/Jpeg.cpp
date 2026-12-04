@@ -79,12 +79,23 @@ namespace sd::formats
         Handle d(TJINIT_DECOMPRESS);
         if (!d.h)
             return Fail(nullptr, error, E_UNEXPECTED);
+        // A crafted progressive JPEG can keep libjpeg busy for minutes (thousands of scans that add
+        // nothing) or ask it for gigabytes: both stop early, as libjpeg-turbo advises for files from
+        // anywhere. A real photo has at most a few dozen scans.
+        tj3Set(d.h, TJPARAM_SCANLIMIT, 500);
+        tj3Set(d.h, TJPARAM_MAXMEMORY, 1024);   // MB
         if (tj3DecompressHeader(d.h, bytes.data(), bytes.size()) != 0)
             return Fail(d.h, error);
         const int width = tj3Get(d.h, TJPARAM_JPEGWIDTH), height = tj3Get(d.h, TJPARAM_JPEGHEIGHT);
-        if (width <= 0 || height <= 0 || static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxPixels)
+        const uint64_t pixels = width > 0 && height > 0 ? static_cast<uint64_t>(width) * static_cast<uint64_t>(height) : 0;
+        if (pixels == 0 || pixels > kMaxPixels)
         {
             error = L"JPEG: unsupported size";
+            return kBadImage;
+        }
+        if (!PlausibleSize(pixels, bytes.size()))
+        {
+            error = L"JPEG: the file is too small for the size it claims";
             return kBadImage;
         }
         out.orientation = Orientation(bytes);
@@ -94,13 +105,14 @@ namespace sd::formats
         if (units == 1 || units == 2)
         {
             const double k = units == 2 ? 2.54 : 1.0;
-            out.dpiX = tj3Get(d.h, TJPARAM_XDENSITY) * k;
-            out.dpiY = tj3Get(d.h, TJPARAM_YDENSITY) * k;
+            out.dpiX = SaneDpi(tj3Get(d.h, TJPARAM_XDENSITY) * k);
+            out.dpiY = SaneDpi(tj3Get(d.h, TJPARAM_YDENSITY) * k);
         }
 
-        // The smallest of 1/8, 1/4, 1/2 that still covers the first shrink.
+        // The smallest of 1/8, 1/4, 1/2 that still covers the first shrink. A lossless JPEG can't be
+        // decoded smaller (TurboJPEG ignores the factor for one), so it always comes whole.
         tjscalingfactor scale{ 1, 1 };
-        if (minWidth && minHeight)
+        if (minWidth && minHeight && tj3Get(d.h, TJPARAM_LOSSLESS) != 1)
             for (const int denom : { 8, 4, 2 })
                 if (TJSCALED(width, (tjscalingfactor{ 1, denom })) >= static_cast<int>(minWidth) &&
                     TJSCALED(height, (tjscalingfactor{ 1, denom })) >= static_cast<int>(minHeight))
@@ -116,25 +128,31 @@ namespace sd::formats
         image.width = static_cast<uint32_t>(w);
         image.height = static_cast<uint32_t>(h);
         image.bgra.resize(static_cast<size_t>(w) * h * 4);
+        // A damaged but readable file (cut short, a bad segment) gives a warning and a picture with grey
+        // where data was missing; it is kept, as WIC and other viewers keep it. Errors stop.
+        const auto decoded = [&](int pixelFormat) {
+            return tj3Decompress8(d.h, bytes.data(), bytes.size(), image.bgra.data(), 0, pixelFormat) == 0 || tj3GetErrorCode(d.h) == TJERR_WARNING;
+        };
         const int space = tj3Get(d.h, TJPARAM_COLORSPACE);
         if (space == TJCS_CMYK || space == TJCS_YCCK)
         {
             // libjpeg-turbo doesn't turn CMYK into RGB. Photoshop, which writes nearly all of them,
-            // stores the inks inverted, so each channel is the ink's complement times black's.
-            std::vector<uint8_t> cmyk(static_cast<size_t>(w) * h * 4);
-            if (tj3Decompress8(d.h, bytes.data(), bytes.size(), cmyk.data(), 0, TJPF_CMYK) != 0)
+            // stores the inks inverted, so each channel is the ink's complement times black's. Both are
+            // four bytes a pixel, so the inks are read into the picture and turned into colours there.
+            if (!decoded(TJPF_CMYK))
                 return Fail(d.h, error);
-            for (size_t i = 0; i < cmyk.size(); i += 4)
+            for (size_t i = 0; i < image.bgra.size(); i += 4)
             {
-                const unsigned k = cmyk[i + 3];
-                image.bgra[i + 0] = static_cast<uint8_t>((cmyk[i + 2] * k + 127) / 255);   // blue from yellow
-                image.bgra[i + 1] = static_cast<uint8_t>((cmyk[i + 1] * k + 127) / 255);   // green from magenta
-                image.bgra[i + 2] = static_cast<uint8_t>((cmyk[i + 0] * k + 127) / 255);   // red from cyan
-                image.bgra[i + 3] = 255;
+                uint8_t* p = &image.bgra[i];
+                const unsigned c = p[0], m = p[1], y = p[2], k = p[3];
+                p[0] = static_cast<uint8_t>((y * k + 127) / 255);   // blue from yellow
+                p[1] = static_cast<uint8_t>((m * k + 127) / 255);   // green from magenta
+                p[2] = static_cast<uint8_t>((c * k + 127) / 255);   // red from cyan
+                p[3] = 255;
             }
             return S_OK;
         }
-        if (tj3Decompress8(d.h, bytes.data(), bytes.size(), image.bgra.data(), 0, TJPF_BGRA) != 0)
+        if (!decoded(TJPF_BGRA))
             return Fail(d.h, error);
         return S_OK;
     }
@@ -154,11 +172,11 @@ namespace sd::formats
         tj3Set(c.h, TJPARAM_QUALITY, std::clamp(quality, 1, 100));
         tj3Set(c.h, TJPARAM_SUBSAMP, TJSAMP_420);
         tj3Set(c.h, TJPARAM_OPTIMIZE, 1);
-        if (dpiX > 0 && dpiY > 0)
+        if (SaneDpi(dpiX) >= 1 && SaneDpi(dpiY) >= 1)
         {
             tj3Set(c.h, TJPARAM_DENSITYUNITS, 1);
-            tj3Set(c.h, TJPARAM_XDENSITY, static_cast<int>(std::lround(dpiX)));
-            tj3Set(c.h, TJPARAM_YDENSITY, static_cast<int>(std::lround(dpiY)));
+            tj3Set(c.h, TJPARAM_XDENSITY, static_cast<int>(std::lround(SaneDpi(dpiX))));
+            tj3Set(c.h, TJPARAM_YDENSITY, static_cast<int>(std::lround(SaneDpi(dpiY))));
         }
         unsigned char* jpeg = nullptr;
         size_t size = 0;

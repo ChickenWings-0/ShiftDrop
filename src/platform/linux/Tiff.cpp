@@ -88,7 +88,67 @@ namespace sd::formats
             return tiff;
         }
 
-        double Dpi(float resolution, uint16_t unit) { return resolution > 0 ? std::round(unit == RESUNIT_CENTIMETER ? resolution * 2.54 : resolution) : 0; }
+        // 8-bit RGB or RGBA in strips (what cameras, scanners and EncodeTiff write), read row by row as
+        // the file stores them: colours behind a partly transparent pixel come back exact, as WIC gives
+        // them. False, with nothing read, for any other layout.
+        bool ReadRows(TIFF* tiff, Image& image)
+        {
+            uint16_t bits = 0, samples = 0, photometric = 0, planar = 0, extraCount = 0;
+            uint16_t* extra = nullptr;
+            TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bits);
+            TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+            TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
+            TIFFGetFieldDefaulted(tiff, TIFFTAG_EXTRASAMPLES, &extraCount, &extra);
+            if (!TIFFGetField(tiff, TIFFTAG_PHOTOMETRIC, &photometric) || photometric != PHOTOMETRIC_RGB || bits != 8 ||
+                planar != PLANARCONFIG_CONTIG || TIFFIsTiled(tiff) || (samples != 3 && samples != 4) ||
+                TIFFScanlineSize64(tiff) != uint64_t{ image.width } * samples)
+                return false;
+            const bool alpha = samples == 4;
+            const bool premultiplied = alpha && extraCount == 1 && extra && extra[0] == EXTRASAMPLE_ASSOCALPHA;
+            std::vector<uint8_t> row(static_cast<size_t>(image.width) * samples);
+            for (uint32_t y = 0; y < image.height; ++y)
+            {
+                if (TIFFReadScanline(tiff, row.data(), y, 0) != 1)
+                    return false;
+                uint8_t* o = image.Row(y);
+                for (uint32_t x = 0; x < image.width; ++x, o += 4)
+                {
+                    const uint8_t* p = &row[static_cast<size_t>(x) * samples];
+                    o[0] = p[2];
+                    o[1] = p[1];
+                    o[2] = p[0];
+                    o[3] = alpha ? p[3] : 255;
+                    if (premultiplied)
+                        UnpremultiplyPixel(o);
+                }
+            }
+            return true;
+        }
+
+        // Any other layout libtiff reads (tiles, palettes, 16 bits, CMYK, YCbCr...), through its RGBA
+        // reader, straight into the picture (a pixel is four bytes in both), in the file's own
+        // orientation so libtiff flips nothing: it is turned upright later, like any EXIF orientation.
+        bool ReadAnyLayout(TIFF* tiff, Image& image, uint16_t orientation)
+        {
+            auto* raster = reinterpret_cast<uint32_t*>(image.bgra.data());
+            if (!TIFFReadRGBAImageOriented(tiff, image.width, image.height, raster, orientation >= 1 && orientation <= 8 ? orientation : ORIENTATION_TOPLEFT, 0))
+                return false;
+            for (size_t i = 0; i < image.bgra.size(); i += 4)
+            {
+                uint32_t p;
+                std::memcpy(&p, &image.bgra[i], 4);   // ABGR: red in the low byte
+                uint8_t* o = &image.bgra[i];
+                o[0] = static_cast<uint8_t>(TIFFGetB(p));
+                o[1] = static_cast<uint8_t>(TIFFGetG(p));
+                o[2] = static_cast<uint8_t>(TIFFGetR(p));
+                o[3] = static_cast<uint8_t>(TIFFGetA(p));
+                if (o[3] != 0 && o[3] != 255)   // this reader gives associated (premultiplied) alpha
+                    UnpremultiplyPixel(o);
+            }
+            return true;
+        }
+
+        double Dpi(float resolution, uint16_t unit) { return SaneDpi(std::round(unit == RESUNIT_CENTIMETER ? resolution * 2.54 : resolution)); }
     }
 
     HRESULT DecodeTiff(std::span<const uint8_t> bytes, Decoded& out, std::wstring& error)
@@ -108,7 +168,7 @@ namespace sd::formats
         TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &h);
         TIFFGetFieldDefaulted(tiff, TIFFTAG_ORIENTATION, &orientation);
         TIFFGetFieldDefaulted(tiff, TIFFTAG_RESOLUTIONUNIT, &unit);
-        if (w == 0 || h == 0 || static_cast<uint64_t>(w) * h > kMaxPixels)
+        if (w == 0 || h == 0 || static_cast<uint64_t>(w) * h > kMaxPixels || !PlausibleSize(static_cast<uint64_t>(w) * h, bytes.size()))
         {
             TIFFClose(tiff);
             error = L"TIFF: unsupported size";
@@ -119,32 +179,18 @@ namespace sd::formats
             out.dpiX = Dpi(xres, unit);
             out.dpiY = Dpi(yres, unit);
         }
-        // Read in the file's own orientation (so libtiff doesn't flip anything), then turned upright
-        // like any EXIF orientation: the tag's values are the same eight.
-        std::vector<uint32_t> raster(static_cast<size_t>(w) * h);
-        const int ok = TIFFReadRGBAImageOriented(tiff, w, h, raster.data(), orientation >= 1 && orientation <= 8 ? orientation : ORIENTATION_TOPLEFT, 0);
+        out.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
+        Image& image = out.image;
+        image.width = w;
+        image.height = h;
+        image.bgra.resize(static_cast<size_t>(w) * h * 4);
+        const bool ok = ReadRows(tiff, image) || ReadAnyLayout(tiff, image, orientation);
         TIFFClose(tiff);
         if (!ok)
         {
             if (error.empty())
                 error = L"TIFF: this kind of TIFF can't be read";
             return kBadImage;
-        }
-        out.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
-        Image& image = out.image;
-        image.width = w;
-        image.height = h;
-        image.bgra.resize(raster.size() * 4);
-        for (size_t i = 0; i < raster.size(); ++i)
-        {
-            const uint32_t p = raster[i];   // ABGR: red in the low byte
-            uint8_t* o = &image.bgra[i * 4];
-            o[0] = static_cast<uint8_t>(TIFFGetB(p));
-            o[1] = static_cast<uint8_t>(TIFFGetG(p));
-            o[2] = static_cast<uint8_t>(TIFFGetR(p));
-            o[3] = static_cast<uint8_t>(TIFFGetA(p));
-            if (o[3] != 0 && o[3] != 255)   // libtiff gives associated (premultiplied) alpha
-                UnpremultiplyPixel(o);
         }
         return S_OK;
     }
@@ -177,7 +223,7 @@ namespace sd::formats
             const uint16_t extra[] = { EXTRASAMPLE_UNASSALPHA };
             TIFFSetField(tiff, TIFFTAG_EXTRASAMPLES, 1, extra);
         }
-        if (dpiX > 0 && dpiY > 0)
+        if (SaneDpi(dpiX) > 0 && SaneDpi(dpiY) > 0)
         {
             TIFFSetField(tiff, TIFFTAG_RESOLUTIONUNIT, RESUNIT_INCH);
             TIFFSetField(tiff, TIFFTAG_XRESOLUTION, static_cast<float>(dpiX));

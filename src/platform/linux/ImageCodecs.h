@@ -71,6 +71,15 @@ namespace sd::formats
     // Is a picture stored with this orientation turned on its side (5 to 8)?
     constexpr bool StoredSideways(int orientation) { return orientation >= 5 && orientation <= 8; }
 
+    // Can a file of `bytes` hold a picture of `pixels`? No format here packs more than 65536 pixels
+    // into a byte for any picture a camera or an editor makes, so a header that claims more (a 100-byte
+    // file "of" 16384 x 16384) is refused before memory is set aside for it.
+    constexpr bool PlausibleSize(uint64_t pixels, size_t bytes) { return pixels <= uint64_t{ bytes } * 65536; }
+
+    // A resolution from a file, or 0 when it isn't one a picture can have (above 65535 dpi, which JPEG
+    // can't store, or not a number).
+    constexpr double SaneDpi(double dpi) { return dpi > 0 && dpi <= 65535 ? dpi : 0; }
+
     // The codecs' failure, as WIC reports a file it can't read.
     inline constexpr HRESULT kBadImage = WINCODEC_ERR_BADIMAGE;
 }

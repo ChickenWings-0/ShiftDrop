@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <zlib.h>
 
 using namespace sd;
 using namespace sd::formats;
@@ -294,9 +295,10 @@ TEST(LinuxCodecs, TiffIsLosslessAndKeepsItsOrientation)
     EXPECT_EQ(turned.image.Row(1)[2 * 4 + 1], 100);
 }
 
-TEST(LinuxCodecs, GifFirstFrameOnItsCanvas)
+TEST(LinuxCodecs, GifFirstFrameAtItsOwnSize)
 {
-    // A 4 x 3 canvas; the first frame is 2 x 2 at (1, 1), interlaced, with colour 0 transparent.
+    // A 4 x 3 screen; the first frame is 2 x 2 at (1, 1), interlaced, with colour 0 transparent. As
+    // WIC gives it: the frame alone, at its own size.
     std::vector<uint8_t> bytes;
     int code = 0;
     GifFileType* gif = EGifOpen(&bytes,
@@ -327,14 +329,13 @@ TEST(LinuxCodecs, GifFirstFrameOnItsCanvas)
     Decoded d;
     std::wstring error;
     ASSERT_EQ(DecodeGif(bytes, d, error), S_OK) << Narrow(error);
-    ASSERT_EQ(d.image.width, 4u);
-    ASSERT_EQ(d.image.height, 3u);
+    ASSERT_EQ(d.image.width, 2u);
+    ASSERT_EQ(d.image.height, 2u);
     const auto at = [&](uint32_t x, uint32_t y) { return std::vector<uint8_t>(d.image.Row(y) + x * 4, d.image.Row(y) + x * 4 + 4); };
-    EXPECT_EQ(at(0, 0), (std::vector<uint8_t>{ 0, 0, 0, 0 }));         // outside the frame: clear
-    EXPECT_EQ(at(1, 1), (std::vector<uint8_t>{ 0, 0, 255, 255 }));     // red
-    EXPECT_EQ(at(2, 1), (std::vector<uint8_t>{ 0, 0, 0, 0 }));         // the transparent colour
-    EXPECT_EQ(at(1, 2), (std::vector<uint8_t>{ 0, 255, 0, 255 }));     // green
-    EXPECT_EQ(at(2, 2), (std::vector<uint8_t>{ 255, 0, 0, 255 }));     // blue
+    EXPECT_EQ(at(0, 0), (std::vector<uint8_t>{ 0, 0, 255, 255 }));     // red
+    EXPECT_EQ(at(1, 0), (std::vector<uint8_t>{ 0, 0, 0, 0 }));         // the transparent colour
+    EXPECT_EQ(at(0, 1), (std::vector<uint8_t>{ 0, 255, 0, 255 }));     // green
+    EXPECT_EQ(at(1, 1), (std::vector<uint8_t>{ 255, 0, 0, 255 }));     // blue
 
     SurvivesDamage(bytes, [](std::span<const uint8_t> b, Decoded& dd, std::wstring& e) { return DecodeGif(b, dd, e); });
 }
@@ -416,4 +417,144 @@ TEST(LinuxCodecs, SvgTextIsDrawnWithTheSystemsFonts)
     for (size_t i = 3; i < image.bgra.size(); i += 4)
         inked += image.bgra[i] > 128;
     EXPECT_GT(inked, 200u);   // the word is there, not an empty picture
+}
+
+TEST(LinuxCodecs, ALosslessJpegIsNeverDecodedSmaller)
+{
+    // TurboJPEG ignores the scaling factor for a lossless JPEG: the picture comes whole, in a buffer
+    // its full size.
+    std::vector<uint8_t> rgb(256 * 256 * 3, 90);
+    tjhandle c = tj3Init(TJINIT_COMPRESS);
+    ASSERT_NE(c, nullptr);
+    tj3Set(c, TJPARAM_LOSSLESS, 1);
+    tj3Set(c, TJPARAM_SUBSAMP, TJSAMP_444);
+    unsigned char* jpeg = nullptr;
+    size_t size = 0;
+    ASSERT_EQ(tj3Compress8(c, rgb.data(), 256, 0, 256, TJPF_RGB, &jpeg, &size), 0) << tj3GetErrorStr(c);
+    const std::vector<uint8_t> bytes(jpeg, jpeg + size);
+    tj3Free(jpeg);
+    tj3Destroy(c);
+    Decoded d;
+    std::wstring error;
+    ASSERT_EQ(DecodeJpeg(bytes, 32, 32, d, error), S_OK) << Narrow(error);
+    EXPECT_EQ(d.image.width, 256u);
+    EXPECT_EQ(d.image.height, 256u);
+    EXPECT_EQ(d.image.bgra.size(), 256u * 256 * 4);
+}
+
+TEST(LinuxCodecs, AJpegWithEndlessScansStopsEarly)
+{
+    // A progressive JPEG whose last scan is repeated 600 times: libjpeg would decode every one.
+    std::vector<uint8_t> rgb(64 * 64 * 3, 128);
+    tjhandle c = tj3Init(TJINIT_COMPRESS);
+    tj3Set(c, TJPARAM_PROGRESSIVE, 1);
+    tj3Set(c, TJPARAM_QUALITY, 90);
+    tj3Set(c, TJPARAM_SUBSAMP, TJSAMP_420);
+    unsigned char* jpeg = nullptr;
+    size_t size = 0;
+    ASSERT_EQ(tj3Compress8(c, rgb.data(), 64, 0, 64, TJPF_RGB, &jpeg, &size), 0);
+    std::vector<uint8_t> bytes(jpeg, jpeg + size);
+    tj3Free(jpeg);
+    tj3Destroy(c);
+    size_t lastScan = 0;
+    for (size_t i = 0; i + 1 < bytes.size(); ++i)
+        if (bytes[i] == 0xFF && bytes[i + 1] == 0xDA)
+            lastScan = i;
+    ASSERT_GT(lastScan, 0u);
+    const std::vector<uint8_t> scan(bytes.begin() + static_cast<ptrdiff_t>(lastScan), bytes.end() - 2);   // up to EOI
+    for (int i = 0; i < 600; ++i)
+        bytes.insert(bytes.end() - 2, scan.begin(), scan.end());
+    Decoded d;
+    std::wstring error;
+    EXPECT_EQ(DecodeJpeg(bytes, 0, 0, d, error), kBadImage);
+    EXPECT_NE(error.find(L"scans"), std::wstring::npos) << Narrow(error);
+}
+
+TEST(LinuxCodecs, ADamagedButReadableJpegIsKept)
+{
+    std::wstring error;
+    std::vector<uint8_t> jpeg;
+    ASSERT_EQ(EncodeJpeg(Gradient(64, 48, false), 90, 0, 0, jpeg, error), S_OK);
+    jpeg.resize(jpeg.size() - 40);   // cut short: libjpeg warns and fills the rest in grey, as WIC does
+    Decoded d;
+    ASSERT_EQ(DecodeJpeg(jpeg, 0, 0, d, error), S_OK) << Narrow(error);
+    EXPECT_EQ(d.image.width, 64u);
+    EXPECT_EQ(d.image.height, 48u);
+}
+
+TEST(LinuxCodecs, TinyFilesClaimingHugeSizesAreRefusedFirst)
+{
+    std::wstring error;
+    Decoded d;
+    // A JPEG's frame header changed to say 16384 x 16384.
+    std::vector<uint8_t> jpeg;
+    ASSERT_EQ(EncodeJpeg(Gradient(16, 16, false), 90, 0, 0, jpeg, error), S_OK);
+    for (size_t i = 0; i + 8 < jpeg.size(); ++i)
+        if (jpeg[i] == 0xFF && jpeg[i + 1] == 0xC0)   // SOF0: length, precision, height, width
+        {
+            jpeg[i + 5] = 0x40, jpeg[i + 6] = 0x00, jpeg[i + 7] = 0x40, jpeg[i + 8] = 0x00;
+            break;
+        }
+    EXPECT_EQ(DecodeJpeg(jpeg, 0, 0, d, error), kBadImage);
+    EXPECT_TRUE(d.image.bgra.empty());
+    // A PNG whose header says 16384 x 16384, with a few bytes of pixels.
+    std::vector<uint8_t> png;
+    ASSERT_EQ(EncodePng(Gradient(16, 16, false), 0, 0, png, error), S_OK);
+    png[16] = 0, png[17] = 0, png[18] = 0x40, png[19] = 0;   // width
+    png[20] = 0, png[21] = 0, png[22] = 0x40, png[23] = 0;   // height
+    const uLong crc = crc32(0, &png[12], 17);
+    png[29] = static_cast<uint8_t>(crc >> 24), png[30] = static_cast<uint8_t>(crc >> 16), png[31] = static_cast<uint8_t>(crc >> 8), png[32] = static_cast<uint8_t>(crc);
+    EXPECT_EQ(DecodePng(png, d, error), kBadImage);
+    EXPECT_EQ(error, L"PNG: the file is too small for the size it claims");
+}
+
+TEST(LinuxCodecs, A16BitPngWithoutGammaIsSrgb)
+{
+    // 2 x 1, 16-bit RGB, every sample 128 * 257, and no gAMA, sRGB or iCCP chunk: WIC reads 128.
+    std::vector<uint8_t> raw;
+    raw.push_back(0);   // filter: none
+    for (int i = 0; i < 6; ++i)
+    {
+        raw.push_back(0x80);
+        raw.push_back(0x80);
+    }
+    uLongf packedSize = compressBound(static_cast<uLong>(raw.size()));
+    std::vector<uint8_t> packed(packedSize);
+    ASSERT_EQ(compress(packed.data(), &packedSize, raw.data(), static_cast<uLong>(raw.size())), Z_OK);
+    packed.resize(packedSize);
+    std::vector<uint8_t> png = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+    const auto chunk = [&](const char* type, const std::vector<uint8_t>& data) {
+        const auto put32 = [&](uint32_t v) { for (int s = 24; s >= 0; s -= 8) png.push_back(static_cast<uint8_t>(v >> s)); };
+        put32(static_cast<uint32_t>(data.size()));
+        const size_t start = png.size();
+        png.insert(png.end(), type, type + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        put32(static_cast<uint32_t>(crc32(0, &png[start], static_cast<uInt>(png.size() - start))));
+    };
+    chunk("IHDR", { 0, 0, 0, 2, 0, 0, 0, 1, 16, 2, 0, 0, 0 });
+    chunk("IDAT", packed);
+    chunk("IEND", {});
+    Decoded d;
+    std::wstring error;
+    ASSERT_EQ(DecodePng(png, d, error), S_OK) << Narrow(error);
+    EXPECT_NEAR(d.image.bgra[0], 128, 1);
+    EXPECT_NEAR(d.image.bgra[1], 128, 1);
+    EXPECT_NEAR(d.image.bgra[2], 128, 1);
+}
+
+TEST(LinuxCodecs, PartlyTransparentTiffColoursComeBackExact)
+{
+    Image image = Gradient(4, 1, false);
+    const uint8_t alphas[] = { 1, 10, 64, 200 };
+    for (uint32_t x = 0; x < 4; ++x)
+    {
+        uint8_t* p = image.Row(0) + x * 4;
+        p[0] = 123, p[1] = 77, p[2] = 201, p[3] = alphas[x];
+    }
+    std::vector<uint8_t> tiff;
+    std::wstring error;
+    ASSERT_EQ(EncodeTiff(image, 0, 0, tiff, error), S_OK);
+    Decoded back;
+    ASSERT_EQ(DecodeTiff(tiff, back, error), S_OK) << Narrow(error);
+    EXPECT_EQ(back.image.bgra, image.bgra);
 }

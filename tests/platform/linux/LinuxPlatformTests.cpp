@@ -13,10 +13,12 @@
 #include "platform/StdioFile.h"
 
 #include <atomic>
+#include <cstdarg>
 #include <cerrno>
 #include <cstdio>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <filesystem>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -39,7 +41,7 @@ namespace
     };
 
     // While set, copy_file_range can't copy between these files, as between two filesystems on older
-    // kernels.
+    // kernels, and the filesystem can't share blocks (FICLONE), as on ext4.
     std::atomic<bool> g_noKernelCopy{ false };
 
     std::string Bytes(const std::wstring& path) { return Narrow(path); }
@@ -79,6 +81,22 @@ extern "C" ssize_t copy_file_range(int infd, off_t* pinoff, int outfd, off_t* po
         return -1;
     }
     return real(infd, pinoff, outfd, poutoff, length, flags);
+}
+
+extern "C" int ioctl(int fd, unsigned long request, ...) noexcept
+{
+    va_list args;
+    va_start(args, request);
+    void* arg = va_arg(args, void*);
+    va_end(args);
+    if (g_noKernelCopy && request == FICLONE)
+    {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    using Fn = int (*)(int, unsigned long, ...);
+    static const auto real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "ioctl"));
+    return real(fd, request, arg);
 }
 
 TEST(LinuxPlatform, CopyWithoutTheKernelsHelp)

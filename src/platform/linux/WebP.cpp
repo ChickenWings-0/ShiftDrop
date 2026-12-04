@@ -16,7 +16,8 @@ namespace sd::formats
     HRESULT DecodeWebP(std::span<const uint8_t> bytes, Decoded& out, std::wstring& error)
     {
         int w = 0, h = 0;
-        if (!WebPGetInfo(bytes.data(), bytes.size(), &w, &h) || w <= 0 || h <= 0 || static_cast<uint64_t>(w) * static_cast<uint64_t>(h) > kMaxPixels)
+        if (!WebPGetInfo(bytes.data(), bytes.size(), &w, &h) || w <= 0 || h <= 0 || static_cast<uint64_t>(w) * static_cast<uint64_t>(h) > kMaxPixels ||
+            !PlausibleSize(static_cast<uint64_t>(w) * static_cast<uint64_t>(h), bytes.size()))
         {
             error = L"WebP: not a WebP picture this can read";
             return kBadImage;

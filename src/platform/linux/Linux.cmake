@@ -132,8 +132,8 @@ add_library(shiftdrop_core STATIC
   src/platform/linux/SecureWipe.cpp
   src/platform/linux/SettingsPath.cpp
   src/platform/linux/Staging.cpp
-  src/platform/linux/SvgFonts.cpp
   src/platform/linux/StdioFile.cpp
+  src/platform/linux/SvgFonts.cpp
   src/platform/linux/TempPath.cpp
   src/platform/linux/Text.cpp
   src/platform/linux/Threads.cpp

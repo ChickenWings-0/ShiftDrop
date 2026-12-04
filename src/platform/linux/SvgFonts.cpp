@@ -34,8 +34,12 @@ namespace sd::platform
                 FcResult result = FcResultNoMatch;
                 if (FcPattern* match = FcFontMatch(config, pattern, &result))
                 {
+                    // lunasvg takes a file's first face only, so a face further into a collection
+                    // (.ttc) is left out rather than registered as the wrong weight or style.
                     FcChar8* file = nullptr;
-                    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file)
+                    int index = 0;
+                    FcPatternGetInteger(match, FC_INDEX, 0, &index);
+                    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file && index == 0)
                         lunasvg_add_font_face_from_file(family, bold, italic, reinterpret_cast<const char*>(file));
                     FcPatternDestroy(match);
                 }

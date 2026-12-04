@@ -132,8 +132,8 @@ namespace sd::formats
             compression = U32(b, 30);
             colours = U32(b, 46);
             const auto ppm = [](uint32_t v) { return v ? v * 0.0254 : 0.0; };
-            out.dpiX = std::round(ppm(U32(b, 38)));
-            out.dpiY = std::round(ppm(U32(b, 42)));
+            out.dpiX = SaneDpi(std::round(ppm(U32(b, 38))));
+            out.dpiY = SaneDpi(std::round(ppm(U32(b, 42))));
         }
         const bool topDown = height < 0;
         height = std::abs(height);
@@ -287,7 +287,7 @@ namespace sd::formats
             for (int i = 0; i < 4; ++i)
                 out[at + i] = static_cast<uint8_t>(v >> (8 * i));
         };
-        const auto ppm = [](double dpi) { return dpi > 0 ? static_cast<uint32_t>(std::lround(dpi / 0.0254)) : 0u; };
+        const auto ppm = [](double dpi) { return SaneDpi(dpi) > 0 ? static_cast<uint32_t>(std::lround(dpi / 0.0254)) : 0u; };
         out[0] = 'B';
         out[1] = 'M';
         put32(2, static_cast<uint32_t>(out.size()));

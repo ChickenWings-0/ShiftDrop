@@ -234,6 +234,21 @@ TEST(LinuxImage, OrientationTurnsUpright)
     image = Numbered(3, 2);
     MakeUpright(image, 2);
     EXPECT_EQ(At(image, 0, 0), (std::pair{ 2, 0 }));
+    // 3: upside down.
+    image = Numbered(3, 2);
+    MakeUpright(image, 3);
+    EXPECT_EQ(At(image, 0, 0), (std::pair{ 2, 1 }));
+    // 4: mirrored top to bottom.
+    image = Numbered(3, 2);
+    MakeUpright(image, 4);
+    EXPECT_EQ(At(image, 0, 0), (std::pair{ 0, 1 }));
+    // 7: transverse (the other diagonal).
+    image = Numbered(3, 2);
+    MakeUpright(image, 7);
+    ASSERT_EQ(image.width, 2u);
+    for (uint32_t y = 0; y < 3; ++y)
+        for (uint32_t x = 0; x < 2; ++x)
+            EXPECT_EQ(At(image, x, y), (std::pair{ static_cast<int>(2 - y), static_cast<int>(1 - x) }));
 
     // The orientation tag in a little-endian TIFF structure: one IFD entry, 0x0112 SHORT 1 = 6.
     const std::vector<uint8_t> tiff = { 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 };

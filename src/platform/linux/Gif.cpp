@@ -1,6 +1,6 @@
 // GIF for the Linux image pipeline (ImageCodecs.h), read only (no recipe writes GIF), through giflib.
-// Only the first frame is read, so a long animation is never all in memory: it is drawn on the GIF's
-// canvas, transparent where it doesn't reach, with its transparent colour.
+// Only the first frame is read, so a long animation is never all in memory, and at its own size with
+// its transparent colour, as WIC's decoder gives a GIF's first frame.
 #include "platform/linux/ImageCodecs.h"
 #include "Utf.h"
 
@@ -56,7 +56,6 @@ namespace sd::formats
         if (!gif)
             return Bad(error, code);
         const Closer closer{ gif };
-        const auto screenW = static_cast<uint32_t>(std::max(gif->SWidth, 0)), screenH = static_cast<uint32_t>(std::max(gif->SHeight, 0));
         int transparent = NO_TRANSPARENT_COLOR;
         for (;;)
         {
@@ -92,29 +91,27 @@ namespace sd::formats
                 return Bad(error, gif->Error);
             const GifImageDesc& desc = gif->Image;
             const ColorMapObject* colours = desc.ColorMap ? desc.ColorMap : gif->SColorMap;
-            if (!colours || desc.Width <= 0 || desc.Height <= 0 || desc.Left < 0 || desc.Top < 0)
+            if (!colours || desc.Width <= 0 || desc.Height <= 0)
             {
                 error = L"GIF: the first frame has no colours";
                 return kBadImage;
             }
             const auto frameW = static_cast<uint32_t>(desc.Width), frameH = static_cast<uint32_t>(desc.Height);
-            // The canvas is the logical screen; a frame said to be larger (it happens) widens it.
-            const uint32_t w = std::max(screenW, static_cast<uint32_t>(desc.Left) + frameW);
-            const uint32_t h = std::max(screenH, static_cast<uint32_t>(desc.Top) + frameH);
-            if (static_cast<uint64_t>(w) * h > kMaxPixels || static_cast<uint64_t>(frameW) * frameH > kMaxPixels)
+            const uint64_t pixels = static_cast<uint64_t>(frameW) * frameH;
+            if (pixels > kMaxPixels || !PlausibleSize(pixels, bytes.size()))
             {
                 error = L"GIF: unsupported size";
                 return kBadImage;
             }
             Image& image = out.image;
-            image.width = w;
-            image.height = h;
-            image.bgra.assign(static_cast<size_t>(w) * h * 4, 0);
+            image.width = frameW;
+            image.height = frameH;
+            image.bgra.assign(static_cast<size_t>(frameW) * frameH * 4, 0);
 
             // Rows come in order, or interlaced in four passes.
             std::vector<GifPixelType> line(frameW);
             const auto put = [&](uint32_t y) {
-                uint8_t* o = image.Row(static_cast<uint32_t>(desc.Top) + y) + static_cast<size_t>(desc.Left) * 4;
+                uint8_t* o = image.Row(y);
                 for (uint32_t x = 0; x < frameW; ++x, o += 4)
                 {
                     const int index = line[x];
