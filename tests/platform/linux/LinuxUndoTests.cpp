@@ -1,7 +1,6 @@
 // Undo on Linux (src/Undo.cpp, with platform/linux/RecycleBin.cpp): outputs go to the freedesktop.org
-// Trash, moved and renamed items go back, and nothing is ever replaced. The tests that use the Trash
-// run in a fresh child process with HOME and XDG_DATA_HOME in a throwaway folder (GIO reads them once
-// per process), so they never touch the real Trash.
+// Trash, moved and renamed items go back, and nothing is ever replaced. The test program's HOME is a
+// throwaway folder (LinuxTestMain.cpp), so the Trash here is never the user's.
 #include "FileIo.h"
 #include "PathUtil.h"
 #include "StagedOutput.h"
@@ -9,8 +8,10 @@
 #include "Undo.h"
 #include "platform/RecycleBin.h"
 
-#include <cstdio>
 #include <cstdlib>
+#include <format>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <filesystem>
 #include <string>
 
@@ -50,61 +51,30 @@ namespace
             return history->RecentRuns(1).at(0);
         }
     };
-
-    // Runs `test` in a new process (gtest's threadsafe death-test style starts this program again) in
-    // which HOME and XDG_DATA_HOME are a fresh folder. `test` returns what went wrong, or nothing.
-    template <class Test>
-    void WithOwnTrash(Test test)
-    {
-        GTEST_FLAG_SET(death_test_style, "threadsafe");
-        EXPECT_EXIT(
-            {
-                std::string failure;
-                {
-                    TempDir home;
-                    setenv("HOME", home.path().c_str(), 1);
-                    setenv("XDG_DATA_HOME", (home.path() / "data").c_str(), 1);
-                    failure = test(home);
-                }
-                std::fputs(failure.c_str(), stderr);
-                std::exit(failure.empty() ? 0 : 1);
-            },
-            ::testing::ExitedWithCode(0), "");
-    }
 }
 
 TEST(LinuxUndo, OutputsGoToTheTrash)
 {
-    WithOwnTrash([](const TempDir& home) -> std::string {
-        Fixture f;
-        // The source and its output in the throwaway home, so GIO uses the home Trash there.
-        const auto folder = (home.path() / "photos").wstring();
-        std::filesystem::create_directory(folder);
-        const auto source = folder + L"/photo.jpg";
-        WriteText(source, "jpeg");
-        const auto run = f.Convert(source);
-        const auto output = folder + L"/photo (converted).png";
-        if (!PathExists(output))
-            return "the output was not made";
+    Fixture f;
+    const auto source = f.dir / L"photo.jpg";
+    WriteText(source, "jpeg");
+    const auto run = f.Convert(source);
+    const auto output = f.dir / L"photo (converted).png";
+    ASSERT_TRUE(PathExists(output));
 
-        const auto report = UndoRun(*f.history, run, nullptr);
-        if (!report.ok || report.recycled != 1)
-            return "undo failed: " + Narrow(report.message);
-        if (report.message != L"Moved 1 file(s) to the Trash.")
-            return "message: " + Narrow(report.message);
-        if (PathExists(output) || !PathExists(source))
-            return "the output is still there, or the source went";
-        const auto trash = home.path() / "data" / "Trash";
-        if (ReadAll((trash / "files" / "photo (converted).png").wstring()) != "pixels")
-            return "the output is not in the Trash";
-        // The .trashinfo says where it came from, so Files can put it back.
-        const auto info = ReadAll((trash / "info" / "photo (converted).png.trashinfo").wstring());
-        if (info.find("Path=") == std::string::npos || info.find("photo%20%28converted%29.png") == std::string::npos)
-            return "no restore path in the .trashinfo: " + info;
-        if (f.history->Items(run.id).at(0).status != status::Undone)
-            return "the item is not marked undone";
-        return {};
-    });
+    const auto report = UndoRun(*f.history, run, nullptr);
+    ASSERT_TRUE(report.ok) << Narrow(report.message);
+    EXPECT_EQ(report.recycled, 1);
+    EXPECT_EQ(report.message, L"Moved 1 file(s) to the Trash.");
+    EXPECT_FALSE(PathExists(output));
+    EXPECT_TRUE(PathExists(source));
+    const std::filesystem::path trash = std::filesystem::path(std::getenv("XDG_DATA_HOME")) / "Trash";
+    EXPECT_EQ(ReadAll((trash / "files" / "photo (converted).png").wstring()), "pixels");
+    // The .trashinfo says where it came from, so Files can put it back.
+    const auto info = ReadAll((trash / "info" / "photo (converted).png.trashinfo").wstring());
+    EXPECT_NE(info.find("Path="), std::string::npos) << info;
+    EXPECT_NE(info.find("photo%20%28converted%29.png"), std::string::npos) << info;
+    EXPECT_EQ(f.history->Items(run.id).at(0).status, std::string(status::Undone));
 }
 
 TEST(LinuxUndo, AnOutputChangedSinceIsNotTouched)
@@ -165,4 +135,36 @@ TEST(LinuxUndo, PuttingBackNeverReplacesAnything)
     EXPECT_TRUE(FAILED(platform::PutItemsBack(back, false, nullptr)));
     EXPECT_EQ(ReadAll(original), "taken at the last moment");
     EXPECT_EQ(ReadAll(moved), "moved");
+}
+
+TEST(LinuxUndo, PuttingBackAcrossFilesystems)
+{
+    // /dev/shm is its own filesystem (tmpfs) on Fedora and in CI's container: a rename from there
+    // to the test folder fails with EXDEV, so the item is copied and the original removed.
+    std::error_code ec;
+    const auto other = std::filesystem::path("/dev/shm") / std::format("sdtest-{}-across", getpid());
+    std::filesystem::create_directories(other, ec);
+    struct stat a{}, b{};
+    Fixture f;
+    if (ec || stat(other.c_str(), &a) != 0 || stat(f.dir.path().c_str(), &b) != 0 || a.st_dev == b.st_dev)
+        GTEST_SKIP() << "no second filesystem at /dev/shm";
+
+    const auto moved = (other / "report.pdf").wstring();
+    const auto original = f.dir / L"report.pdf";
+    WriteText(moved, "report");
+    std::vector<platform::PutBack> back{ { moved, original } };
+    ASSERT_TRUE(SUCCEEDED(platform::PutItemsBack(back, false, nullptr)));
+    EXPECT_EQ(ReadAll(original), "report");
+    EXPECT_FALSE(PathExists(moved));
+    EXPECT_EQ(CountFiles(f.dir, L".sdpart"), 0u);
+
+    // The name taken meanwhile: the copy made on the way is removed, and the item stays where it is.
+    WriteText(moved, "moved again");
+    WriteText(f.dir / L"taken.pdf", "someone else's");
+    back = { { moved, f.dir / L"taken.pdf" } };
+    EXPECT_TRUE(FAILED(platform::PutItemsBack(back, false, nullptr)));
+    EXPECT_EQ(ReadAll(f.dir / L"taken.pdf"), "someone else's");
+    EXPECT_EQ(ReadAll(moved), "moved again");
+    EXPECT_EQ(CountFiles(f.dir, L".sdpart"), 0u);
+    std::filesystem::remove_all(other, ec);
 }

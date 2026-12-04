@@ -41,8 +41,8 @@ add_library(shiftdrop_core STATIC
   src/Action.cpp
   src/AppVersion.cpp
   src/ErrorText.cpp
-  src/FileMoveRuns.cpp
   src/Features.cpp
+  src/FileMoveRuns.cpp
   src/FormatText.cpp
   src/HistoryStore.cpp
   src/HistoryView.cpp

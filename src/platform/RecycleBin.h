@@ -5,8 +5,8 @@
 #include <vector>
 
 // What Undo (Undo.cpp) does to files: sends outputs to the Recycle Bin (the Trash on Linux), never
-// deleting anything for good, and puts moved or renamed items back where they were. Each call does all
-// its items as one operation and fails as a whole.
+// deleting anything for good, and puts moved or renamed items back where they were. Each call stops at
+// the first item that fails; the items before it stay done (as Windows' shell leaves them).
 namespace sd::platform
 {
     // What the bin is called where this runs: "Recycle Bin" on Windows, "Trash" on Linux.
