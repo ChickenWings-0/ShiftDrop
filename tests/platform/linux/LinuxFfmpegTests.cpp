@@ -28,7 +28,17 @@ namespace
         return path;
     }
 
-    bool Running(pid_t pid) { return kill(pid, 0) == 0; }
+    // Is `pid` still running? A killed process can stay a zombie until something reaps it, and in a
+    // container whose first process doesn't reap orphans it stays one: that counts as gone.
+    bool Running(pid_t pid)
+    {
+        const std::string stat = ReadAll(Widen("/proc/" + std::to_string(pid) + "/stat"));
+        const auto close = stat.rfind(')');   // the name, in parentheses, may hold spaces
+        if (close == std::string::npos || close + 2 >= stat.size())
+            return false;
+        const char state = stat[close + 2];
+        return state != 'Z' && state != 'X';
+    }
 }
 
 TEST(LinuxFfmpeg, ProgressAndLogComeFromThePipes)
