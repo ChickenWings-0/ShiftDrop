@@ -1,6 +1,7 @@
 // The Linux side of platform/SvgFonts.h: fontconfig picks the file for each family, so the Windows
 // names SVG files use (Arial, Times New Roman...) get the system's stand-ins (Liberation, DejaVu...),
-// as every other Linux program draws them.
+// as every other Linux program draws them. Some builds of lunasvg (Fedora's, through plutovg) also scan
+// the font folders themselves, but only under each font's own name; others (vcpkg's) don't scan.
 #include "platform/SvgFonts.h"
 
 #include <fontconfig/fontconfig.h>

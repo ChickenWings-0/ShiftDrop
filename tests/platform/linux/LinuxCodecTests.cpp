@@ -3,8 +3,10 @@
 // Lossless formats must give back every pixel; lossy ones each channel within a tolerance.
 #include "TestUtil.h"
 #include "formats/Avif.h"
+#include "formats/Svg.h"
 #include "platform/linux/ImageCodecs.h"
 
+#include <fontconfig/fontconfig.h>
 #include <gif_lib.h>
 #include <tiffio.h>
 #include <turbojpeg.h>
@@ -388,4 +390,30 @@ TEST(LinuxCodecs, DecodeFilePicksTheDecoderByExtension)
     EXPECT_FALSE(error.empty());
     ASSERT_TRUE(WriteFileBytes(dir / L"d.png", std::string_view("not a png at all"), WriteMode::New));
     EXPECT_EQ(DecodeFile(dir / L"d.png", d, error), kBadImage);
+}
+
+TEST(LinuxCodecs, SvgTextIsDrawnWithTheSystemsFonts)
+{
+    // lunasvg draws text only in fonts it has been given: fontconfig finds them (platform/linux/SvgFonts.cpp).
+    FcPattern* all = FcPatternCreate();
+    FcObjectSet* files = FcObjectSetBuild(FC_FILE, nullptr);
+    FcFontSet* fonts = FcFontList(nullptr, all, files);
+    const bool any = fonts && fonts->nfont > 0;
+    if (fonts)
+        FcFontSetDestroy(fonts);
+    FcObjectSetDestroy(files);
+    FcPatternDestroy(all);
+    if (!any)
+        GTEST_SKIP() << "no fonts installed";
+
+    const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+        <text x="10" y="45" font-family="Arial" font-size="40" fill="#000">Hello</text></svg>)";
+    Image image;
+    std::wstring error;
+    ASSERT_EQ(RenderSvg(svg.data(), svg.size(), image, error), S_OK) << Narrow(error);
+    ASSERT_EQ(image.width, 200u);
+    size_t inked = 0;
+    for (size_t i = 3; i < image.bgra.size(); i += 4)
+        inked += image.bgra[i] > 128;
+    EXPECT_GT(inked, 200u);   // the word is there, not an empty picture
 }
