@@ -10,7 +10,10 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" SHIFTDROP_VERSION LIMIT_COUNT
 string(STRIP "${SHIFTDROP_VERSION}" SHIFTDROP_VERSION)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 
-project(ShiftDrop VERSION ${SHIFTDROP_VERSION} LANGUAGES CXX RC)
+project(ShiftDrop VERSION ${SHIFTDROP_VERSION} LANGUAGES CXX)
+if(WIN32)
+  enable_language(RC)   # the version resources (src/*.rc)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +25,26 @@ option(SHIFTDROP_TESTS "Build the unit tests (ctest)" ON)
 # next version, "0.7.1-dev.3+<commit>" (scripts/make-version-header.cmake).
 option(SHIFTDROP_RELEASE "The build that publishes the release: the version without -dev.N+commit" OFF)
 set(SHIFTDROP_COMMIT "" CACHE STRING "Commit the version names and counts from (empty: git's HEAD at build time)")
+
+# Version.h, regenerated at every build (the commit moves without a configure) and rewritten only
+# when its text changes. Targets that include it depend on shiftdrop_version.
+set(SHIFTDROP_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+set(SHIFTDROP_VERSION_COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+  "-DOUT=${SHIFTDROP_GENERATED_DIR}/Version.h" "-DRELEASE=${SHIFTDROP_RELEASE}" "-DCOMMIT=${SHIFTDROP_COMMIT}"
+  -P "${CMAKE_SOURCE_DIR}/scripts/make-version-header.cmake")
+execute_process(COMMAND ${SHIFTDROP_VERSION_COMMAND} COMMAND_ERROR_IS_FATAL ANY)
+add_custom_target(shiftdrop_version
+  COMMAND ${SHIFTDROP_VERSION_COMMAND}
+  BYPRODUCTS "${SHIFTDROP_GENERATED_DIR}/Version.h"
+  COMMENT "Version.h"
+  VERBATIM)
+
+# Linux builds from src/platform/linux/Linux.cmake, with the distro's libraries; everything below is
+# the Windows build.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(src/platform/linux/Linux.cmake)
+  return()
+endif()
 
 if(NOT MSVC)
   message(FATAL_ERROR "ShiftDrop is built with MSVC (Visual Studio 2022). Use the presets in CMakePresets.json.")
@@ -59,19 +82,6 @@ set(SHIFTDROP_OPTIONS /W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus /MP)
 list(APPEND SHIFTDROP_OPTIONS $<$<CONFIG:Release>:/Gw>)
 add_link_options($<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 
-# Version.h, regenerated at every build (the commit moves without a configure) and rewritten only
-# when its text changes. Targets that include it depend on shiftdrop_version.
-set(SHIFTDROP_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
-set(SHIFTDROP_VERSION_COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
-  "-DOUT=${SHIFTDROP_GENERATED_DIR}/Version.h" "-DRELEASE=${SHIFTDROP_RELEASE}" "-DCOMMIT=${SHIFTDROP_COMMIT}"
-  -P "${CMAKE_SOURCE_DIR}/scripts/make-version-header.cmake")
-execute_process(COMMAND ${SHIFTDROP_VERSION_COMMAND} COMMAND_ERROR_IS_FATAL ANY)
-add_custom_target(shiftdrop_version
-  COMMAND ${SHIFTDROP_VERSION_COMMAND}
-  BYPRODUCTS "${SHIFTDROP_GENERATED_DIR}/Version.h"
-  COMMENT "Version.h"
-  VERBATIM)
-
 # Everything that does not need the gesture UI: recipes, the image pipeline, history, undo, file
 # actions. The app and the tests both link it.
 add_library(shiftdrop_core STATIC
@@ -86,6 +96,20 @@ add_library(shiftdrop_core STATIC
   src/PathUtil.cpp
   src/Strings.cpp
   src/TempPath.cpp
+  # The Win32 side of shared code, behind small seams (src/platform/*.h)
+  src/platform/win/AccentColour.cpp
+  src/platform/win/Clock.cpp
+  src/platform/win/Errors.cpp
+  src/platform/win/Ini.cpp
+  src/platform/win/Process.cpp
+  src/platform/win/SecureWipe.cpp
+  src/platform/win/SettingsPath.cpp
+  src/platform/win/Staging.cpp
+  src/platform/win/StagingStream.cpp   # staging files as COM streams, for the WIC encoders
+  src/platform/win/StdioFile.cpp
+  src/platform/win/SvgFonts.cpp
+  src/platform/win/Text.cpp
+  src/platform/win/Threads.cpp
   src/Ffmpeg.cpp
   src/FileActions.cpp
   src/FileMove.cpp
@@ -93,10 +117,12 @@ add_library(shiftdrop_core STATIC
   src/HistoryStore.cpp
   src/HistoryView.cpp   # what the History window shows: search, filters, row states
   src/ImagePipeline.cpp
+  src/ImageRecipe.cpp
   src/JobQueue.cpp
   src/Log.cpp
   src/Media.cpp
-  src/Modules.cpp
+  src/Modules.cpp          # the list of feature modules (Windows)
+  src/ModuleRegistry.cpp   # what the core does with that list
   src/OutputPath.cpp
   src/PanelLayout.cpp   # the top panel's size and the switcher's layout
   src/PipelineRunner.cpp
@@ -229,11 +255,13 @@ add_library(shiftdrop_core STATIC
   # Image formats beyond WIC (AVIF, SVG, HEIC through Windows' codec), plugged into ImagePipeline,
   # and every frame of an animated GIF or multi-page TIFF
   src/formats/Avif.cpp
+  src/formats/AvifHook.cpp
   src/formats/Formats.cpp
   src/formats/Frames.cpp
   src/formats/Heic.cpp
   src/formats/Pixels.cpp
   src/formats/Svg.cpp
+  src/formats/SvgHook.cpp
   # Photo tools: Edit Photos, Annotate, Background, Collage; Direct2D on the GPU (WARP without one)
   src/photo/Adjust.cpp
   src/photo/AnnotateTool.cpp
@@ -418,8 +446,18 @@ if(SHIFTDROP_TESTS)
     tests/SettingsTests.cpp
     tests/UpdatesTests.cpp
     tests/VersionTests.cpp
+    tests/PlatformTests.cpp   # the platform seams (src/platform), the same tests as on Linux
+    # Cases that need Windows (Win32 calls, COM streams, Windows paths, every feature module); Linux
+    # has its own in tests/platform/linux
+    tests/platform/win/WinHelperTests.cpp
+    tests/platform/win/WinHistoryTests.cpp
+    tests/platform/win/WinOutputPathTests.cpp
+    tests/platform/win/WinRecipeTests.cpp
   )
   target_compile_options(shiftdrop_tests PRIVATE ${SHIFTDROP_OPTIONS})
+  # tests: TestUtil.h for the test files in tests/platform/win. tests/platform/win: TestUtil.h's
+  # helpers that need WIC or the sandbox (PlatformTestUtil.h).
+  target_include_directories(shiftdrop_tests PRIVATE tests tests/platform/win)
   # What the bundled ffmpeg.exe is built with; FfmpegComponentsTests checks it covers every argument builder.
   target_compile_definitions(shiftdrop_tests PRIVATE SHIFTDROP_FFMPEG_COMPONENTS="${CMAKE_SOURCE_DIR}/scripts/ffmpeg-components.txt"
     SHIFTDROP_VERSION_FILE="${CMAKE_SOURCE_DIR}/VERSION")   # VersionTests reads it
