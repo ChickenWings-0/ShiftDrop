@@ -1,7 +1,8 @@
 // The Linux version of src/Ffmpeg.cpp. ffmpeg runs as a child process the way it does on Windows: no
 // input, its progress and log read from pipes, at a lower priority, and never left running. Cancelling
 // kills its process group; if ShiftDrop exits or crashes, the kernel kills it (PR_SET_PDEATHSIG), as
-// the kill-on-close job does on Windows. It inherits no open file but its three standard ones.
+// the kill-on-close job does on Windows. It inherits no open file but its three standard ones, and none
+// of ShiftDrop's signal handlers.
 #include "Ffmpeg.h"
 #include "Brand.h"
 #include "Log.h"
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <optional>
 #include <fcntl.h>
 #include <format>
 #include <linux/close_range.h>
@@ -69,41 +71,76 @@ namespace sd
                 line(pending);
         }
 
-        // Starts `exe` with `argv`: stdin from /dev/null, stdout and stderr into `out` and `err`, in a
-        // process group of its own, at nice 10 (Windows: below-normal priority). Returns its pid, or -1
-        // with `error`. Between fork and exec the child makes only async-signal-safe calls, as a child
-        // of a program with threads must.
+        // `fd` moved above the three standard ones when it is one of them (ShiftDrop was started with one
+        // of those closed), so the child's dup2 always moves it to its place. Close-on-exec either way.
+        int AboveStandard(int fd)
+        {
+            if (fd < 0 || fd > 2)
+                return fd;
+            const int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+            const int why = errno;
+            close(fd);
+            errno = why;
+            return moved;
+        }
+
+        // Starts `exe` with `argv`: stdin from /dev/null, stdout and stderr into `out` and `err` (none of
+        // them a standard one), in a process group of its own, at nice 10 (Windows: below-normal
+        // priority), with every signal at its default, as posix_spawn leaves them. Returns its pid, or -1
+        // with `error`. Between fork and exec the child makes only async-signal-safe calls, as a child of
+        // a program with threads must; everything it needs is made before.
         pid_t Spawn(const std::string& exe, const std::vector<char*>& argv, int out, int err, std::wstring& error)
         {
-            Fd input{ open("/dev/null", O_RDONLY | O_CLOEXEC) };
-            int report[2];   // the child writes errno here if exec fails; exec closes it otherwise
+            Fd input{ AboveStandard(open("/dev/null", O_RDONLY | O_CLOEXEC)) };
+            int report[2];   // the child writes errno here if it can't start; exec closes it otherwise
             if (input.fd < 0 || pipe2(report, O_CLOEXEC) != 0)
             {
                 error = std::format(L"cannot start ffmpeg: {}", Widen(std::strerror(errno)));
                 return -1;
             }
+            // For marking every inherited file close-on-exec where close_range can't (Linux before 5.11,
+            // or a sandbox that refuses it): the highest number a file can have.
+            struct rlimit files{};
+            const int maxFd = getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur != RLIM_INFINITY
+                                  ? static_cast<int>(std::min<rlim_t>(files.rlim_cur, 1u << 20))
+                                  : 65536;
             const pid_t parent = getpid();
+            // Every signal blocked across fork, so none of ShiftDrop's handlers can run in the child
+            // before it has put them all back to their defaults.
+            sigset_t all, previous;
+            sigfillset(&all);
+            pthread_sigmask(SIG_SETMASK, &all, &previous);
             const pid_t pid = fork();
             if (pid == 0)
             {
-                sigset_t none;
-                sigemptyset(&none);
-                sigprocmask(SIG_SETMASK, &none, nullptr);
+                const auto fail = [&](int why) {
+                    [[maybe_unused]] const auto written = write(report[1], &why, sizeof(why));
+                    _exit(127);
+                };
+                struct sigaction byDefault{};
+                byDefault.sa_handler = SIG_DFL;
+                for (int s = 1; s < NSIG; ++s)
+                    if (s != SIGKILL && s != SIGSTOP)
+                        sigaction(s, &byDefault, nullptr);
                 setpgid(0, 0);
                 prctl(PR_SET_PDEATHSIG, SIGKILL);
                 if (getppid() != parent)   // we died before prctl took effect
                     _exit(127);
+                sigset_t none;
+                sigemptyset(&none);
+                sigprocmask(SIG_SETMASK, &none, nullptr);
                 if (dup2(input.fd, 0) < 0 || dup2(out, 1) < 0 || dup2(err, 2) < 0)
-                    _exit(127);
+                    fail(errno);
                 // Every other open file closes at exec, whoever opened it and however.
-                syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC);
+                if (syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC) != 0)
+                    for (int fd = 3; fd < maxFd; ++fd)
+                        fcntl(fd, F_SETFD, FD_CLOEXEC);
                 setpriority(PRIO_PROCESS, 0, 10);
                 execv(exe.c_str(), argv.data());
-                const int why = errno;
-                [[maybe_unused]] const auto written = write(report[1], &why, sizeof(why));
-                _exit(127);
+                fail(errno);
             }
             const int forkError = errno;
+            pthread_sigmask(SIG_SETMASK, &previous, nullptr);
             close(report[1]);
             if (pid > 0)
                 setpgid(pid, pid);   // the child does it too: whichever runs first, the group exists before any kill
@@ -119,7 +156,7 @@ namespace sd
                 n = read(report[0], &why, sizeof(why));
             while (n < 0 && errno == EINTR);
             close(report[0]);
-            if (n == static_cast<ssize_t>(sizeof(why)))   // exec failed: the child has exited
+            if (n == static_cast<ssize_t>(sizeof(why)))   // it couldn't start: the child has exited
             {
                 waitpid(pid, nullptr, 0);
                 error = std::format(L"cannot start ffmpeg: {}", Widen(std::strerror(why)));
@@ -204,13 +241,18 @@ namespace sd
             result.error = L"cannot create pipes for ffmpeg";
             return result;
         }
-        Fd outRead{ outPipe[0] }, outWrite{ outPipe[1] };
+        Fd outRead{ AboveStandard(outPipe[0]) }, outWrite{ AboveStandard(outPipe[1]) };
         if (pipe2(errPipe, O_CLOEXEC) != 0)
         {
             result.error = L"cannot create pipes for ffmpeg";
             return result;
         }
-        Fd errRead{ errPipe[0] }, errWrite{ errPipe[1] };
+        Fd errRead{ AboveStandard(errPipe[0]) }, errWrite{ AboveStandard(errPipe[1]) };
+        if (outRead.fd < 0 || outWrite.fd < 0 || errRead.fd < 0 || errWrite.fd < 0)
+        {
+            result.error = L"cannot create pipes for ffmpeg";
+            return result;
+        }
 
         const pid_t pid = Spawn(exe, argv, outWrite.fd, errWrite.fd, result.error);
         if (pid < 0)
@@ -221,42 +263,58 @@ namespace sd
 
         std::atomic<int64_t> durationUs{ outputUs > 0 ? outputUs : -1 };   // else the input's, from the log
         std::deque<std::string> tail;   // ffmpeg's last log lines, for the error message
-        std::jthread errReader([&] {
-            ReadLines(errRead.fd, [&](std::string_view line) {
-                if (durationUs.load() < 0)
-                    if (const int64_t d = ParseDurationLine(line); d > 0)
-                        durationUs = d;
-                tail.emplace_back(line);
-                if (tail.size() > 12)
-                    tail.pop_front();
-                if (log && log->size() < 400)
-                    log->emplace_back(line);
+        // Should a reader thread fail to start, ffmpeg is stopped and reaped before the error goes on:
+        // nothing else would end it.
+        std::optional<std::jthread> errReader, outReader;
+        try
+        {
+            errReader.emplace([&] {
+                ReadLines(errRead.fd, [&](std::string_view line) {
+                    if (durationUs.load() < 0)
+                        if (const int64_t d = ParseDurationLine(line); d > 0)
+                            durationUs = d;
+                    tail.emplace_back(line);
+                    if (tail.size() > 12)
+                        tail.pop_front();
+                    if (log && log->size() < 400)
+                        log->emplace_back(line);
+                });
             });
-        });
-        std::jthread outReader([&] {
-            ReadLines(outRead.fd, [&](std::string_view line) {
-                const int64_t at = ParseProgressLine(line);
-                const int64_t total = durationUs.load();
-                if (progress && at >= 0 && total > 0)
-                    progress(std::min(1.0, static_cast<double>(at) / static_cast<double>(total)));
+            outReader.emplace([&] {
+                ReadLines(outRead.fd, [&](std::string_view line) {
+                    const int64_t at = ParseProgressLine(line);
+                    const int64_t total = durationUs.load();
+                    if (progress && at >= 0 && total > 0)
+                        progress(std::min(1.0, static_cast<double>(at) / static_cast<double>(total)));
+                });
             });
-        });
+        }
+        catch (...)
+        {
+            kill(-pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+            throw;
+        }
 
         // A pidfd becomes readable the moment ffmpeg exits, so the wait ends then, as on Windows;
-        // without one (Linux before 5.3) the loop looks every 100 ms.
+        // without one (Linux before 5.3) the loop looks every 100 ms. The wait doesn't reap it yet
+        // (WNOWAIT): until it is reaped, its pid, which is also its group's, can't be given to another
+        // process, so the group can still be killed safely below.
         Fd exitFd{ static_cast<int>(syscall(SYS_pidfd_open, pid, 0)) };
-        int status = 0;
-        bool reaped = false;
+        bool exitedNow = false;
         for (;;)
         {
-            const pid_t done = waitpid(pid, &status, WNOHANG);
-            if (done == pid)
+            siginfo_t info{};
+            if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
             {
-                reaped = true;
-                break;
+                if (info.si_pid == pid)
+                {
+                    exitedNow = true;
+                    break;
+                }
             }
-            if (done < 0 && errno != EINTR)
-                break;
+            else if (errno != EINTR)
+                break;   // ECHILD: something else reaped it (SIGCHLD set to be ignored); see below
             if (stop.stop_requested() && !result.cancelled)
             {
                 kill(-pid, SIGKILL);   // its whole process group
@@ -272,11 +330,23 @@ namespace sd
                 std::this_thread::sleep_for(std::chrono::milliseconds(result.cancelled ? 10 : 100));
         }
         // Anything ffmpeg itself started goes with its group, so nothing keeps the pipes open and
-        // the readers end.
-        kill(-pid, SIGKILL);
-        errReader.join();
-        outReader.join();
+        // the readers end. Only while it is unreaped is the group certainly still its.
+        int status = 0;
+        bool reaped = false;
+        if (exitedNow)
+        {
+            kill(-pid, SIGKILL);
+            pid_t done;
+            do
+                done = waitpid(pid, &status, 0);
+            while (done < 0 && errno == EINTR);
+            reaped = done == pid;
+        }
+        errReader->join();
+        outReader->join();
 
+        // This needs SIGCHLD at its default: the app never sets it to be ignored, which would have the
+        // kernel reap ffmpeg before its exit status could be read.
         if (!reaped && !result.cancelled)
         {
             result.error = L"ffmpeg's exit status was lost";

@@ -3,9 +3,10 @@
 # anything ShiftDrop needs is missing (every encoder, decoder, muxer, demuxer, filter, protocol and
 # input device in scripts/ffmpeg-components.txt but the Windows-only ones build-ffmpeg.sh leaves out;
 # names with * are patterns and are not checked one by one), if it isn't LGPL-only, or if it needs a
-# library beyond glibc's.
+# library beyond glibc's. It also says the oldest glibc it runs with (the newest glibc symbol it uses);
+# with MAX_GLIBC=2.34, say, a newer one fails the check too.
 #
-#   scripts/check-ffmpeg.sh <ffmpeg> [components file]
+#   [MAX_GLIBC=x.y] scripts/check-ffmpeg.sh <ffmpeg> [components file]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -64,6 +65,16 @@ if grep -qE -- '--enable-(gpl|nonfree|version3)' <<<"$config"; then missing+=("n
 # Nothing to install to run it: only glibc's libraries (and the dynamic loader).
 others=$(ldd "$exe" | awk '{ print $1 }' | grep -vE '^(linux-vdso\.so|/lib64/ld-linux-x86-64\.so|libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|libmvec\.so)' || true)
 [ -z "$others" ] || missing+=("only glibc's libraries, not: $(tr '\n' ' ' <<<"$others")")
+
+# The newest glibc symbol it uses: it runs with that glibc or a later one.
+# ldd -v lists them (and is in every glibc system, unlike objdump): the program's own section is the
+# first after "Version information:".
+glibc=$(ldd -v "$exe" | awk '/Version information:/ { v = 1; next } v && /:$/ { n++; next } v && n == 1' |
+  grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -t. -k1,1n -k2,2n | tail -1 || true)
+echo "needs glibc ${glibc:-?} or later"
+if [ -n "${MAX_GLIBC:-}" ] && [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$MAX_GLIBC" | sort -t. -k1,1n -k2,2n | tail -1)" != "$MAX_GLIBC" ]; then
+  missing+=("glibc $MAX_GLIBC at most, not $glibc")
+fi
 
 printf '%s: %s, %s\n' "$exe" "$(du -h "$exe" | cut -f1)" "$("$exe" -hide_banner -version 2>&1 | head -1)"
 if [ ${#missing[@]} -gt 0 ]; then

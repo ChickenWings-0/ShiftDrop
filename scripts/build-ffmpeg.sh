@@ -10,10 +10,12 @@
 #
 #   scripts/build-ffmpeg.sh [work dir] [output dir]     (defaults: build/ffmpeg-work, build/ffmpeg-custom)
 #
-# FFMPEG_TARGET=linux builds the Linux app's ffmpeg instead, natively for x86-64 Linux, from the same
-# sources and components: the libraries linked in statically, glibc dynamically (so NVENC can load
-# NVIDIA's driver), and without the components only Windows has (linux_skip below). CI runs that in a
-# fedora:44 container (.github/workflows/linux.yml); on Fedora it needs:
+# FFMPEG_TARGET=linux builds the Linux app's ffmpeg instead (defaults: build/ffmpeg-work-linux,
+# build/ffmpeg-linux), natively for x86-64 Linux, from the same sources and components: the libraries
+# linked in statically, glibc dynamically (so NVENC can load NVIDIA's driver), and without the
+# components only Windows has (linux_skip below). It runs where the glibc is at least the one it was
+# built with, so it is built on the oldest system it is for (a package, on each release it is for).
+# CI runs it in a fedora:44 container (.github/workflows/linux.yml); on Fedora it needs:
 #   sudo dnf install gcc gcc-c++ libstdc++-static make nasm meson ninja-build cmake pkgconf autoconf automake libtool git curl xz diffutils
 #
 # Every source is pinned: a git tag and the commit it must resolve to, or a tarball and its SHA-256.
@@ -23,15 +25,15 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-work=$(mkdir -p "${1:-build/ffmpeg-work}" && cd "${1:-build/ffmpeg-work}" && pwd)
-out=$(mkdir -p "${2:-build/ffmpeg-custom}" && cd "${2:-build/ffmpeg-custom}" && pwd)
-components=$here/ffmpeg-components.txt
 target=${FFMPEG_TARGET:-windows}
 case $target in
-  windows) host=x86_64-w64-mingw32 exe=ffmpeg.exe ;;
-  linux) host=x86_64-linux-gnu exe=ffmpeg ;;
+  windows) host=x86_64-w64-mingw32 exe=ffmpeg.exe default_work=build/ffmpeg-work default_out=build/ffmpeg-custom ;;
+  linux) host=x86_64-linux-gnu exe=ffmpeg default_work=build/ffmpeg-work-linux default_out=build/ffmpeg-linux ;;
   *) echo "FFMPEG_TARGET must be windows or linux, not $target" >&2; exit 1 ;;
 esac
+work=$(mkdir -p "${1:-$default_work}" && cd "${1:-$default_work}" && pwd)
+out=$(mkdir -p "${2:-$default_out}" && cd "${2:-$default_out}" && pwd)
+components=$here/ffmpeg-components.txt
 # What Linux leaves out of the components file: Windows' own encoder and GPU decoding (Media
 # Foundation, DXVA2, Direct3D 11), and AMF and QSV, which on Linux need VA-API's library (libva)
 # linked in. NVENC and NVDEC load NVIDIA's driver by themselves.
@@ -173,6 +175,7 @@ cmake_build() {   # <source dir> <cmake options...>
 build_deps() {
   rm -rf "$prefix"
   mkdir -p "$prefix/include" "$prefix/lib/pkgconfig"
+  echo "$target" >"$prefix/target"   # SKIP_DEPS reuses these only for the same target
 
   log zlib
   if [ "$target" = windows ]; then
@@ -413,8 +416,12 @@ write_notices() {
     echo "Build script: scripts/build-ffmpeg.sh and scripts/ffmpeg-components.txt in"
     echo "https://github.com/CoPrime69/ShiftDrop (this version's source code)."
     echo "Complete corresponding source: ShiftDrop-<version>-ffmpeg-sources.tar.xz, published with each"
-    echo "ShiftDrop release on GitHub (and in each CI run's ffmpeg-custom artifact), or from each project"
-    echo "at the exact commit below."
+    if [ "$target" = windows ]; then
+      echo "ShiftDrop release on GitHub (and in each CI run's ffmpeg-custom artifact), or from each project"
+      echo "at the exact commit below."
+    else
+      echo "ShiftDrop release on GitHub, or from each project at the exact commit below."
+    fi
     echo
     echo "Sources:"
     for s in "${sources[@]}"; do
@@ -428,7 +435,9 @@ write_notices() {
     if [ "$target" = windows ]; then
       echo "Toolchain: $($CC --version | head -1); built for x86_64-w64-mingw32, statically linked."
     else
-      echo "Toolchain: $($CC --version | head -1); built for x86_64 Linux, the libraries above linked statically, glibc dynamically."
+      echo "Toolchain: $($CC --version | head -1); built for x86_64 Linux: the libraries above, and GCC's"
+      echo "runtime (libstdc++, libgcc, under the GCC Runtime Library Exception), linked statically;"
+      echo "glibc dynamically: $(ldd --version | head -1)."
     fi
     echo
     echo "FFmpeg configure options:"
@@ -449,7 +458,7 @@ pack_sources() {
 write_toolchains
 fetch
 [ "${SKIP_SOURCES:-0}" = 1 ] || pack_sources   # before anything is built in the source trees
-if [ "${SKIP_DEPS:-0}" != 1 ] || [ ! -f "$prefix/lib/libvpx.a" ]; then build_deps; fi
+if [ "${SKIP_DEPS:-0}" != 1 ] || [ ! -f "$prefix/lib/libvpx.a" ] || [ "$(cat "$prefix/target" 2>/dev/null)" != "$target" ]; then build_deps; fi
 build_ffmpeg
 write_notices
 ls -l "$out"

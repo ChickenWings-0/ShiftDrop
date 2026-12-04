@@ -5,6 +5,10 @@
 #include "TestUtil.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <dlfcn.h>
+#include <sys/syscall.h>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +23,9 @@ using namespace sd::test;
 
 namespace
 {
+    // While set, close_range fails as on Linux before 5.11 (or in a sandbox that refuses it).
+    std::atomic<bool> g_noCloseRange{ false };
+
     // An executable script standing in for ffmpeg.
     std::wstring Script(const TempDir& dir, const std::wstring& name, const std::string& body)
     {
@@ -41,13 +48,33 @@ namespace
     }
 }
 
+// syscall(), taking the place of the C library's for the whole test program: close_range can be made
+// to fail; everything else goes on to the real one with the same six arguments.
+extern "C" long syscall(long number, ...) noexcept
+{
+    va_list args;
+    va_start(args, number);
+    long a[6];
+    for (auto& x : a)
+        x = va_arg(args, long);
+    va_end(args);
+    if (g_noCloseRange && number == SYS_close_range)
+    {
+        errno = ENOSYS;
+        return -1;
+    }
+    using Fn = long (*)(long, ...);
+    static const auto real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "syscall"));
+    return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
 TEST(LinuxFfmpeg, ProgressAndLogComeFromThePipes)
 {
     TempDir dir;
     // The input's duration in the log (stderr), then progress (stdout), as ffmpeg -progress pipe:1
     // writes it. Real ffmpeg reads the input before it writes anything, so the duration comes first.
     const FfmpegEngine engine(Script(dir, L"ffmpeg", R"(echo "  Duration: 00:00:10.00, start: 0.000000, bitrate: 1 kb/s" >&2
-sleep 0.3
+sleep 1
 echo "out_time_us=2500000"
 echo "out_time_us=5000000"
 echo "args: $*" >&2
@@ -116,18 +143,17 @@ TEST(LinuxFfmpeg, ItGetsNoInputAndNoOpenFilesOfOurs)
     // A file of ours, open while ffmpeg runs: it must not see it.
     const int ours = open(Narrow(dir / L"ours").c_str(), O_WRONLY | O_CREAT, 0600);   // no O_CLOEXEC, on purpose
     ASSERT_GE(ours, 0);
-    const FfmpegEngine engine(Script(dir, L"ffmpeg", R"(read line && echo "read: $line" >&2
+    const FfmpegEngine engine(Script(dir, L"ffmpeg", R"sh(echo "stdin: $(readlink /proc/$$/fd/0)" >&2
 ls /proc/$$/fd >&2
-)"));
+)sh"));
     std::vector<std::string> log;
     std::stop_source never;
     const auto r = engine.Run({}, nullptr, never.get_token(), &log);
     close(ours);
     EXPECT_TRUE(r.ok) << Narrow(r.error);
-    for (const auto& line : log)
-        EXPECT_FALSE(line.starts_with("read:")) << line;   // stdin is /dev/null: nothing to read
-    std::vector<std::string> fds(log.begin(), log.end());
-    std::erase_if(fds, [](const std::string& s) { return s.starts_with("read"); });
+    ASSERT_FALSE(log.empty());
+    EXPECT_EQ(log[0], "stdin: /dev/null");
+    std::vector<std::string> fds(log.begin() + 1, log.end());
     // 0, 1, 2, and the one sh opens to list the folder at most.
     EXPECT_LE(fds.size(), 4u);
     EXPECT_EQ(std::find(fds.begin(), fds.end(), std::to_string(ours)), fds.end());
@@ -196,4 +222,41 @@ TEST(LinuxFfmpeg, TheRealFfmpegMakesProbesAndConverts)
     ASSERT_TRUE(converted.ok) << Narrow(converted.error);
     EXPECT_GT(last, 0.9);
     EXPECT_GT(FileSize(dir / L"out.avi"), 0u);
+}
+
+TEST(LinuxFfmpeg, NoOpenFilesOfOursWithoutCloseRange)
+{
+    // Where close_range can't mark them, every inherited file is marked close-on-exec one by one.
+    TempDir dir;
+    const int ours = open(Narrow(dir / L"ours").c_str(), O_WRONLY | O_CREAT, 0600);   // no O_CLOEXEC, on purpose
+    ASSERT_GE(ours, 0);
+    const FfmpegEngine engine(Script(dir, L"ffmpeg", "ls /proc/$$/fd >&2\n"));
+    std::vector<std::string> log;
+    std::stop_source never;
+    g_noCloseRange = true;
+    const auto r = engine.Run({}, nullptr, never.get_token(), &log);
+    g_noCloseRange = false;
+    close(ours);
+    EXPECT_TRUE(r.ok) << Narrow(r.error);
+    EXPECT_LE(log.size(), 4u);
+    EXPECT_EQ(std::find(log.begin(), log.end(), std::to_string(ours)), log.end());
+}
+
+TEST(LinuxFfmpeg, ProgressArrivesWhenOurOwnStandardFilesAreClosed)
+{
+    // Started with stdin and stdout closed (it happens with some launchers), the pipes could get
+    // numbers 0 and 1: they are moved above, so ffmpeg's stdout is still the progress pipe.
+    TempDir dir;
+    const FfmpegEngine engine(Script(dir, L"ffmpeg", "echo out_time_us=5000000\n"));
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+        {
+            close(0);
+            close(1);
+            double last = -1;
+            std::stop_source never;
+            const auto r = engine.Run({}, [&](double p) { last = p; }, never.get_token(), nullptr, 10'000'000);
+            std::exit(r.ok && last == 0.5 ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0), "");
 }
