@@ -454,6 +454,7 @@ if(SHIFTDROP_TESTS)
     tests/platform/win/WinHelperTests.cpp
     tests/platform/win/WinHistoryTests.cpp
     tests/platform/win/WinOutputPathTests.cpp
+    tests/platform/win/WinPipelineTests.cpp
     tests/platform/win/WinRecipeTests.cpp
   )
   target_compile_options(shiftdrop_tests PRIVATE ${SHIFTDROP_OPTIONS})
