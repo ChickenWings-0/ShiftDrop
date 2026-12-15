@@ -115,6 +115,7 @@ namespace sd
         void OnDragPicture(const RECT* aroundCursor) override;
 
     private:
+        friend struct WheelPictures;   // the tests of how it looks set its state and draw it
         enum class Mode { Hidden, Probe, Wheel, Closing };
         static constexpr int kOutside = wheel::kOutside;
         static constexpr int kCenter = wheel::kCentre;
