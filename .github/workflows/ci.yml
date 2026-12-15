@@ -326,11 +326,20 @@ jobs:
           $total = Count @()
           $counts = 1..3 | ForEach-Object { Count @('-I', "$_,$total,3") }
           if (($counts | Measure-Object -Sum).Sum -ne $total) { throw "The shards cover $($counts -join ' + ') tests, not all $total" }
+          $env:SHIFTDROP_RECORD_WHEEL = "$env:GITHUB_WORKSPACE\wheel-pictures"
+          New-Item -ItemType Directory -Force $env:SHIFTDROP_RECORD_WHEEL | Out-Null
           ctest --test-dir build/ci -I "${{ matrix.shard }},$total,3" -j 4 --output-on-failure
           $code = $LASTEXITCODE
           $result = if ($code) { 'FAILED' } else { 'passed' }
           "Shard ${{ matrix.shard }} of 3: $($counts[${{ matrix.shard }} - 1]) of the $total tests, $result" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           exit $code
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: wheel-pictures-${{ matrix.shard }}
+          path: wheel-pictures
+          if-no-files-found: ignore
 
   # Builds the installer from the build job's exes (as soon as they are uploaded) with the same
   # ffmpeg.exe, runs the installer smoke test and uploads the installer and the exe.
