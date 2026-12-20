@@ -1,3 +1,4 @@
+#include <cstdio>
 // The video and audio editor's look and behaviour are locked: this opens its real window, sends it what
 // Windows would, and compares what it shows with recorded pictures (Pictures.h) and what it hands on with
 // recorded lists (pictures/media/*.txt). What it reads of a file is the test's own, not ffmpeg's, whose
@@ -441,11 +442,18 @@ TEST(MediaDrawing, TheVisualizerLooksAndDoesAsRecorded)
     ASSERT_TRUE(w.Open());
     w.Size(1040, 660);
     w.Ready();
+    const auto says = [&](const char* when) {
+        std::printf("FOCUSPROBE %s: focus %d active %d foreground %d focus-is %p window %p\n", when, GetFocus() == w.Handle(), GetActiveWindow() == w.Handle(),
+                    GetForegroundWindow() == w.Handle(), static_cast<void*>(GetFocus()), static_cast<void*>(w.Handle()));
+        std::fflush(stdout);
+    };
+    says("opened");
     const wchar_t* const names[] = { L"visual-bars", L"visual-wave", L"visual-circle", L"visual-square", L"visual-vertical", L"visual-picture" };
     for (int i = 0; i < 6; ++i)
     {
         w.Tab(i == 0 ? 5 : 1);   // past the four tools
         w.Key(VK_SPACE);
+        says("before the picture");
         w.Check(names[i]);
     }
     w.Tab(-1);
