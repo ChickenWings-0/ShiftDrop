@@ -10,7 +10,10 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" SHIFTDROP_VERSION LIMIT_COUNT
 string(STRIP "${SHIFTDROP_VERSION}" SHIFTDROP_VERSION)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 
-project(ShiftDrop VERSION ${SHIFTDROP_VERSION} LANGUAGES CXX RC)
+project(ShiftDrop VERSION ${SHIFTDROP_VERSION} LANGUAGES CXX)
+if(WIN32)
+  enable_language(RC)   # the version resources (src/*.rc)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +25,26 @@ option(SHIFTDROP_TESTS "Build the unit tests (ctest)" ON)
 # next version, "0.7.1-dev.3+<commit>" (scripts/make-version-header.cmake).
 option(SHIFTDROP_RELEASE "The build that publishes the release: the version without -dev.N+commit" OFF)
 set(SHIFTDROP_COMMIT "" CACHE STRING "Commit the version names and counts from (empty: git's HEAD at build time)")
+
+# Version.h, regenerated at every build (the commit moves without a configure) and rewritten only
+# when its text changes. Targets that include it depend on shiftdrop_version.
+set(SHIFTDROP_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+set(SHIFTDROP_VERSION_COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+  "-DOUT=${SHIFTDROP_GENERATED_DIR}/Version.h" "-DRELEASE=${SHIFTDROP_RELEASE}" "-DCOMMIT=${SHIFTDROP_COMMIT}"
+  -P "${CMAKE_SOURCE_DIR}/scripts/make-version-header.cmake")
+execute_process(COMMAND ${SHIFTDROP_VERSION_COMMAND} COMMAND_ERROR_IS_FATAL ANY)
+add_custom_target(shiftdrop_version
+  COMMAND ${SHIFTDROP_VERSION_COMMAND}
+  BYPRODUCTS "${SHIFTDROP_GENERATED_DIR}/Version.h"
+  COMMENT "Version.h"
+  VERBATIM)
+
+# Linux builds from src/platform/linux/Linux.cmake, with the distro's libraries; everything below is
+# the Windows build.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(src/platform/linux/Linux.cmake)
+  return()
+endif()
 
 if(NOT MSVC)
   message(FATAL_ERROR "ShiftDrop is built with MSVC (Visual Studio 2022). Use the presets in CMakePresets.json.")
@@ -59,23 +82,11 @@ set(SHIFTDROP_OPTIONS /W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus /MP)
 list(APPEND SHIFTDROP_OPTIONS $<$<CONFIG:Release>:/Gw>)
 add_link_options($<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 
-# Version.h, regenerated at every build (the commit moves without a configure) and rewritten only
-# when its text changes. Targets that include it depend on shiftdrop_version.
-set(SHIFTDROP_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
-set(SHIFTDROP_VERSION_COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
-  "-DOUT=${SHIFTDROP_GENERATED_DIR}/Version.h" "-DRELEASE=${SHIFTDROP_RELEASE}" "-DCOMMIT=${SHIFTDROP_COMMIT}"
-  -P "${CMAKE_SOURCE_DIR}/scripts/make-version-header.cmake")
-execute_process(COMMAND ${SHIFTDROP_VERSION_COMMAND} COMMAND_ERROR_IS_FATAL ANY)
-add_custom_target(shiftdrop_version
-  COMMAND ${SHIFTDROP_VERSION_COMMAND}
-  BYPRODUCTS "${SHIFTDROP_GENERATED_DIR}/Version.h"
-  COMMENT "Version.h"
-  VERBATIM)
-
 # Everything that does not need the gesture UI: recipes, the image pipeline, history, undo, file
 # actions. The app and the tests both link it.
 add_library(shiftdrop_core STATIC
   src/Action.cpp
+  src/AppCore.cpp       # the app's logic, shared with the Linux app: the wheel's contents, drops and batches (unit-tested)
   src/AppVersion.cpp   # the version the app shows (the only core file that includes Version.h)
   src/Ask.cpp       # questions a running job asks (a password, print every row?) on the UI thread
   src/Clipboard.cpp
@@ -85,26 +96,62 @@ add_library(shiftdrop_core STATIC
   src/FormatText.cpp
   src/PathUtil.cpp
   src/Strings.cpp
+  src/Theme.cpp         # Windows' colours, fonts and bitmaps for what draws with Direct2D
   src/TempPath.cpp
+  # The Win32 side of shared code, behind small seams (src/platform/*.h)
+  src/platform/win/AudioOutput.cpp
+  src/platform/win/PreviewPicture.cpp
+  src/platform/win/SaveFrame.cpp
+  src/platform/win/AccentColour.cpp
+  src/platform/win/Clock.cpp
+  src/platform/win/D2DPainter.cpp   # Painter.h with Direct2D and DirectWrite
+  src/platform/win/MarkText.cpp     # text on pictures, laid out by DirectWrite
+  src/platform/win/PhotoRender.cpp  # the photo tools' results on the GPU
+  src/platform/win/DraggedFiles.cpp
+  src/platform/win/Errors.cpp
+  src/platform/win/FileNames.cpp
+  src/platform/win/FrameFiles.cpp
+  src/platform/win/Ini.cpp
+  src/platform/win/MoveItems.cpp   # Move and Rename, through the shell
+  src/platform/win/OwnFiles.cpp
+  src/platform/win/Process.cpp
+  src/platform/win/QuestionUi.cpp
+  src/platform/win/RecycleBin.cpp
+  src/platform/win/SecureWipe.cpp
+  src/platform/win/SettingsPath.cpp
+  src/platform/win/Staging.cpp
+  src/platform/win/StagingStream.cpp   # staging files as COM streams, for the WIC encoders
+  src/platform/win/StdioFile.cpp
+  src/platform/win/SvgFonts.cpp
+  src/platform/win/Text.cpp
+  src/platform/win/Threads.cpp
   src/Ffmpeg.cpp
   src/FileActions.cpp
   src/FileMove.cpp
   src/Hash.cpp
   src/HistoryStore.cpp
   src/HistoryView.cpp   # what the History window shows: search, filters, row states
+  src/KitButtons.cpp    # the editors' push buttons and what the mouse does to them
+  src/KitDrawing.cpp    # how the windows' buttons look, drawn through Painter.h on every platform
   src/ImagePipeline.cpp
+  src/ImageRecipe.cpp
   src/JobQueue.cpp
   src/Log.cpp
   src/Media.cpp
-  src/Modules.cpp
+  src/Modules.cpp          # the list of feature modules (Windows)
+  src/ModuleRegistry.cpp   # what the core does with that list
   src/OutputPath.cpp
+  src/PanelDrawing.cpp  # how the top panel looks, drawn through Painter.h on every platform
   src/PanelLayout.cpp   # the top panel's size and the switcher's layout
   src/PipelineRunner.cpp
   src/Recipe.cpp
   src/RecipeStore.cpp
   src/Settings.cpp
+  src/TrayMenu.cpp     # what the tray menu holds, on every platform
+  src/TrayPopupMenu.cpp   # ...as a Win32 popup menu
   src/Accent.cpp    # the accent colour: its presets, their tones and the one every window draws with
-  src/ThemeTokens.cpp   # the brand's colour tokens and every window's palette built from them
+  src/Palette.cpp       # the brand's colour tokens, the wheel's and the top panel's palette, and motion
+  src/ThemeTokens.cpp   # what the editors and the standard controls take from the tokens
   src/EditorChrome.cpp  # where an editor's tool bar, panel and footer go, and the kit's sizes
   src/Features.cpp
   src/SettingsPages.cpp   # the Settings window's pages: where every setting lives (unit-tested)
@@ -112,6 +159,7 @@ add_library(shiftdrop_core STATIC
   src/StagedOutput.cpp
   src/Startup.cpp
   src/Undo.cpp
+  src/WheelDrawing.cpp  # how the wheel looks, drawn through Painter.h on every platform
   src/VirtualDrop.cpp
   src/Wic.cpp       # the WIC factory, EXIF orientation and pixel copies every image area shares
   src/DropTarget.cpp       # the wheel's OLE drop target and the drag picture over it
@@ -133,11 +181,17 @@ add_library(shiftdrop_core STATIC
   src/inspect/MetadataReader.cpp
   src/inspect/ProbeReport.cpp
   src/shelf/Carry.cpp
+  src/shelf/ShelfCore.cpp      # the Float shelf's logic, shared with the Linux app (unit-tested)
+  src/shelf/ShelfDrawing.cpp   # how the shelf looks, drawn through Painter.h on every platform
   src/shelf/ShelfGeometry.cpp
   src/shelf/ShelfModule.cpp
   src/shelf/ShelfStore.cpp
   src/canvas/Covers.cpp
   src/canvas/Editor.cpp
+  src/canvas/EditorView.cpp      # the picture editor itself; its window is the platform's
+  src/canvas/SignatureView.cpp   # the signature pad, the same way
+  src/pdf/MergeView.cpp          # Merge PDFs' list
+  src/pdf/PageView.cpp           # and every page of the PDFs
   src/canvas/Geometry.cpp
   src/canvas/PictureEngine.cpp   # what Crop, Redact and the photo tools share: the files they take, edited copies
   src/canvas/Raster.cpp
@@ -207,6 +261,11 @@ add_library(shiftdrop_core STATIC
   # Video and audio tools: engines and the editor's pure maths; the editor window is in the app
   src/mediaeditor/EditorApi.cpp
   src/mediaeditor/EditorLayout.cpp
+  src/mediaeditor/EditorTools.cpp
+  src/mediaeditor/EditorUi.cpp
+  src/mediaeditor/MediaLoader.cpp
+  src/mediaeditor/MediaView.cpp   # the video and audio editor itself; its window is the platform's
+  src/mediaeditor/Playback.cpp
   src/mediaeditor/MediaProbe.cpp
   src/mediaeditor/MediaTools.cpp
   src/mediaeditor/MediaToolsModule.cpp
@@ -229,11 +288,13 @@ add_library(shiftdrop_core STATIC
   # Image formats beyond WIC (AVIF, SVG, HEIC through Windows' codec), plugged into ImagePipeline,
   # and every frame of an animated GIF or multi-page TIFF
   src/formats/Avif.cpp
+  src/formats/AvifHook.cpp
   src/formats/Formats.cpp
   src/formats/Frames.cpp
   src/formats/Heic.cpp
   src/formats/Pixels.cpp
   src/formats/Svg.cpp
+  src/formats/SvgHook.cpp
   # Photo tools: Edit Photos, Annotate, Background, Collage; Direct2D on the GPU (WARP without one)
   src/photo/Adjust.cpp
   src/photo/AnnotateTool.cpp
@@ -241,11 +302,13 @@ add_library(shiftdrop_core STATIC
   src/photo/BackgroundTool.cpp
   src/photo/CollageTool.cpp
   src/photo/Compose.cpp
+  src/photo/Drawing.cpp      # the results of Annotate, Background and Collage, through Painter.h on every platform
   src/photo/EditTool.cpp
   src/photo/Effects.cpp
   src/photo/Filters.cpp
   src/photo/Gpu.cpp
   src/photo/Layout.cpp
+  src/photo/MarksToPdf.cpp
   src/photo/PhotoEngine.cpp
   src/photo/PhotoModule.cpp
   src/photo/Signatures.cpp
@@ -272,6 +335,7 @@ target_link_libraries(shiftdrop_core PUBLIC
   windowscodecs bcrypt shlwapi ole32 oleaut32 shell32 user32 advapi32 propsys
   dwrite gdi32 winspool   # documents to PDF: DirectWrite layout printed to Microsoft Print to PDF
   d2d1 d3d11 dxgi dxguid  # photo tools: Direct2D on the GPU (WARP without one); dxguid has the effect CLSIDs
+  dwmapi shcore           # Theme.cpp
 )
 
 # Windows Runtime parts of the PDF module: Windows.Data.Pdf rendering, Windows.Media.Ocr, the
@@ -289,8 +353,8 @@ target_link_libraries(shiftdrop_winrt PUBLIC shiftdrop_core windowsapp)
 
 # The PDF editor windows (Merge, Organize): app-only UI on the editors' frame (src/EditorFrame.cpp).
 add_library(shiftdrop_pdf_ui OBJECT
-  src/pdf/MergeWindow.cpp
-  src/pdf/OrganizeWindow.cpp
+  src/pdf/PageEditors.cpp
+  src/pdf/PageWindows.cpp
 )
 target_compile_options(shiftdrop_pdf_ui PRIVATE ${SHIFTDROP_OPTIONS})
 target_link_libraries(shiftdrop_pdf_ui PUBLIC shiftdrop_core d2d1 dwrite dwmapi)
@@ -303,7 +367,6 @@ add_executable(ShiftDrop WIN32
   src/Accessibility.cpp   # screen readers: the wheel and the top panel through UI Automation
   src/Canvas.cpp
   src/PanelWindow.cpp   # what the wheel, the top panel, the shelf and the preview card share
-  src/Theme.cpp
   src/Tray.cpp
   src/DialogWindow.cpp   # the frame of Settings, History, Rename and the inspector
   src/AskWindow.cpp      # the question window: a password, how loud, print every row?
@@ -316,12 +379,8 @@ add_executable(ShiftDrop WIN32
   src/preview/PreviewCard.cpp
   src/inspect/InspectorWindow.cpp
   src/shelf/ShelfWindow.cpp
-  # The video and audio tools' timeline editor (registers itself with mediaeditor/EditorApi)
-  src/mediaeditor/EditorUi.cpp
-  src/mediaeditor/EditorWindow.cpp
-  src/mediaeditor/EditorTools.cpp
-  src/mediaeditor/MediaLoader.cpp
-  src/mediaeditor/Playback.cpp
+  # The video and audio tools' timeline editor, its window
+  src/mediaeditor/MediaWindow.cpp
   src/canvas/EditorWindow.cpp
   src/canvas/SignaturePad.cpp   # draw or pick a signature, over the picture editor
   src/updates/UpdateController.cpp   # when to start the updater, the update window, the tray item
@@ -385,6 +444,8 @@ if(SHIFTDROP_TESTS)
     tests/WheelLabelTests.cpp
     tests/PreviewTests.cpp
     tests/InspectTests.cpp
+    tests/KitDrawingTests.cpp
+    tests/ShelfCoreTests.cpp
     tests/ShelfTests.cpp
     tests/PdfTests.cpp
     tests/OcrTests.cpp
@@ -397,20 +458,25 @@ if(SHIFTDROP_TESTS)
     tests/CanvasTests.cpp
     tests/CropTests.cpp
     tests/RedactTests.cpp
+    tests/SignatureViewTests.cpp
+    tests/PageViewTests.cpp
     tests/ShareSafeTests.cpp
     tests/ArchiveTests.cpp
     tests/SandboxTests.cpp
     tests/VirtualDropTests.cpp
     tests/PanelTests.cpp
     tests/AccentTests.cpp
+    tests/AppCoreTests.cpp
     tests/ThemeTests.cpp
     tests/TrayIconTests.cpp
+    tests/TrayMenuTests.cpp
     tests/FormatsTests.cpp
     tests/FramesTests.cpp
     tests/PhotoTests.cpp
     tests/FillSignTests.cpp
     tests/BenchTests.cpp
     tests/FileActionsTests.cpp
+    tests/FileMoveTests.cpp
     tests/RenameTests.cpp
     tests/ToastTests.cpp
     tests/FfmpegComponentsTests.cpp
@@ -418,13 +484,53 @@ if(SHIFTDROP_TESTS)
     tests/SettingsTests.cpp
     tests/UpdatesTests.cpp
     tests/VersionTests.cpp
+    tests/PlatformTests.cpp   # the platform seams (src/platform), the same tests as on Linux
+    # Cases that need Windows (Win32 calls, COM streams, Windows paths, every feature module); Linux
+    # has its own in tests/platform/linux
+    tests/platform/win/WinAskTests.cpp
+    tests/platform/win/WinEditorDrawingTests.cpp
+    tests/platform/win/WinFormatsTests.cpp
+    tests/platform/win/WinFramesTests.cpp
+    tests/platform/win/WinHelperTests.cpp
+    tests/platform/win/WinHistoryTests.cpp
+    tests/platform/win/WinKitDrawingTests.cpp
+    tests/platform/win/WinMediaDrawingTests.cpp
+    tests/platform/win/WinOutputPathTests.cpp
+    tests/platform/win/WinPagesDrawingTests.cpp
+    tests/platform/win/WinPanelDrawingTests.cpp
+    tests/platform/win/WinPhotoDrawingTests.cpp
+    tests/platform/win/WinRecipeTests.cpp
+    tests/platform/win/WinRenameTests.cpp
+    tests/platform/win/WinShelfDrawingTests.cpp
+    tests/platform/win/WinShelfTests.cpp
+    tests/platform/win/WinTrayMenuTests.cpp
+    tests/platform/win/WinWheelDrawingTests.cpp
+    # The wheel, the top panel, the Float shelf, the picture, PDF and media editors and the windows' controls themselves,
+    # which are the app's: how they look is compared with recorded pictures.
+    src/Accessibility.cpp
+    src/Canvas.cpp
+    src/DialogWindow.cpp
+    src/EditorFrame.cpp
+    src/Island.cpp
+    src/Overlay.cpp
+    src/PanelWindow.cpp
+    src/canvas/EditorWindow.cpp
+    src/canvas/SignaturePad.cpp
+    src/mediaeditor/MediaWindow.cpp
+    src/pdf/PageEditors.cpp
+    src/pdf/PageWindows.cpp
+    src/shelf/ShelfWindow.cpp
   )
   target_compile_options(shiftdrop_tests PRIVATE ${SHIFTDROP_OPTIONS})
+  # tests: TestUtil.h for the test files in tests/platform/win. tests/platform/win: TestUtil.h's
+  # helpers that need WIC or the sandbox (PlatformTestUtil.h).
+  target_include_directories(shiftdrop_tests PRIVATE tests tests/platform/win)
   # What the bundled ffmpeg.exe is built with; FfmpegComponentsTests checks it covers every argument builder.
   target_compile_definitions(shiftdrop_tests PRIVATE SHIFTDROP_FFMPEG_COMPONENTS="${CMAKE_SOURCE_DIR}/scripts/ffmpeg-components.txt"
-    SHIFTDROP_VERSION_FILE="${CMAKE_SOURCE_DIR}/VERSION")   # VersionTests reads it
+    SHIFTDROP_VERSION_FILE="${CMAKE_SOURCE_DIR}/VERSION"   # VersionTests reads it
+    SHIFTDROP_PICTURES="${CMAKE_SOURCE_DIR}/tests/platform/win/pictures")   # Pictures.h
   # ws2_32: only the sandbox test's probe (a socket that must fail inside the AppContainer).
-  target_link_libraries(shiftdrop_tests PRIVATE shiftdrop_core shiftdrop_winrt GTest::gtest ws2_32)
+  target_link_libraries(shiftdrop_tests PRIVATE shiftdrop_core shiftdrop_winrt GTest::gtest ws2_32 d2d1 dwrite dwmapi shcore gdi32 comctl32 uxtheme uiautomationcore oleacc)
   include(GoogleTest)
   # The MediaEngine tests run the real ffmpeg.exe when there is one; they are skipped otherwise.
   if(EXISTS "${SHIFTDROP_ENGINES_DIR}/ffmpeg.exe")

@@ -7,6 +7,7 @@
 #include "canvas/Raster.h"
 #include "crop/CropMath.h"
 #include "crop/CropTool.h"
+#include "photo/MarksToPdf.h"
 #include "photo/Adjust.h"
 #include "photo/PhotoEngine.h"
 #include "photo/PhotoTools.h"
@@ -14,9 +15,8 @@
 #include "pdf/PageMarks.h"
 #include "redact/RedactEngine.h"
 #include "redact/RedactTool.h"
+#include "platform/WinTypes.h"
 #include "Utf.h"
-
-#include <windows.h>
 
 #include <algorithm>
 #include <atomic>
@@ -239,7 +239,8 @@ namespace sd::pdf
         }
         result.dpiX = image.dpiX;
         result.dpiY = image.dpiY;
-        const auto& png = canvas::EditedFormatFor(L".png");
+        const std::wstring extension = L".png";
+        const auto& png = canvas::EditedFormatFor(extension);
         if (FAILED(canvas::SaveRasterToFile(result, png, canvas::EditedQuality(png), out, error)))
             return false;
         changed = true;
