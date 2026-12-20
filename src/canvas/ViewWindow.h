@@ -81,6 +81,8 @@ namespace sd::canvas
         }
 
         static Modifiers Held() { return { Shift(), Ctrl(), Alt() }; }
+        // Volume, play and the browser's keys: not for an editor, and Windows passes them on (WM_APPCOMMAND).
+        static bool IsMediaKey(WPARAM vk) { return vk >= VK_BROWSER_BACK && vk <= VK_LAUNCH_APP2; }
         D2D1_POINT_2F FromScreen(POINT p) const
         {
             ScreenToClient(Hwnd(), &p);
@@ -164,6 +166,8 @@ namespace sd::canvas
                 m_view->Char(static_cast<wchar_t>(wParam), Held());
                 return true;
             case WM_KEYDOWN:
+                if (IsMediaKey(wParam))
+                    return false;
                 m_view->Key(static_cast<UINT>(wParam), Held());   // may close the window
                 return true;
             case WM_SYSKEYDOWN:
@@ -176,6 +180,8 @@ namespace sd::canvas
                     return m_view->ContextMenu(std::nullopt);
                 return m_view->ContextMenu(FromScreen({ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }));
             case WM_KEYUP:
+                if (IsMediaKey(wParam))
+                    return false;
                 m_view->KeyUp(static_cast<UINT>(wParam));
                 return true;
             default:
