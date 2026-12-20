@@ -65,7 +65,7 @@ namespace sd::canvas
         {
             if (on)
                 SetCapture(Hwnd());
-            else
+            else if (GetCapture() == Hwnd())
                 ReleaseCapture();
         }
         bool PickImage(std::wstring& path) override { return PickPictureFile(Hwnd(), path); }
