@@ -443,9 +443,8 @@ TEST(MediaDrawing, TheVisualizerLooksAndDoesAsRecorded)
     w.Size(1040, 660);
     w.Ready();
     const auto says = [&](const char* when) {
-        std::printf("FOCUSPROBE %s: focus %d active %d foreground %d focus-is %p window %p\n", when, GetFocus() == w.Handle(), GetActiveWindow() == w.Handle(),
-                    GetForegroundWindow() == w.Handle(), static_cast<void*>(GetFocus()), static_cast<void*>(w.Handle()));
-        std::fflush(stdout);
+        ADD_FAILURE() << "FOCUSPROBE " << when << ": focus " << (GetFocus() == w.Handle()) << " active " << (GetActiveWindow() == w.Handle()) << " foreground "
+                      << (GetForegroundWindow() == w.Handle());   // a failure, so CI shows it
     };
     says("opened");
     const wchar_t* const names[] = { L"visual-bars", L"visual-wave", L"visual-circle", L"visual-square", L"visual-vertical", L"visual-picture" };
