@@ -344,6 +344,7 @@ namespace
             GetClientRect(m_hwnd, &client);
             ASSERT_EQ(client.right, std::lround(width * m_scale));
             ASSERT_EQ(client.bottom, std::lround(height * m_scale));
+            RedrawWindow(m_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
         }
 
         // Runs what is waiting for this thread, but not the PC's own mouse.
