@@ -1,4 +1,5 @@
 #pragma once
+#include "KitDrawing.h"
 #include "Theme.h"
 
 #include <windows.h>
@@ -7,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,13 +19,16 @@
 // window lays them out, tracks their state and draws their labels; labels of disabled controls are
 // drawn at kDisabledAlpha like the controls. It draws in DIPs on the target SetTarget() gave it: an
 // editor's window (EditorFrame below) or a custom-drawn standard control (DialogWindow::CustomDraw).
-// UI thread only.
+// How they look is KitDrawing.h's, which every platform has. UI thread only.
 namespace sd
 {
+    class D2DPainter;
+
     class ControlKit
     {
     public:
         ControlKit();
+        ~ControlKit();
         ControlKit(const ControlKit&) = delete;
         ControlKit& operator=(const ControlKit&) = delete;
 
@@ -41,16 +46,10 @@ namespace sd
         void DrawText(std::wstring_view text, IDWriteTextFormat* format, const D2D1_RECT_F& rect, const D2D1_COLOR_F& color);
         float TextWidth(std::wstring_view text, float sizeDip, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL);
 
-        struct ControlState
-        {
-            bool enabled = true;
-            bool hot = false;       // under the mouse
-            bool pressed = false;   // the mouse is down on it
-            bool focused = false;   // has the keyboard focus: drawn with a ring
-        };
-        static constexpr float kControlRadius = 4.f;
-        static constexpr float kControlText = 13.f;   // the size of control labels
-        static constexpr float kDisabledAlpha = 0.4f;
+        using ControlState = kit::ControlState;
+        static constexpr float kControlRadius = kit::kControlRadius;
+        static constexpr float kControlText = kit::kControlText;
+        static constexpr float kDisabledAlpha = kit::kDisabledAlpha;
 
         // ---- The editors' frame (App Editors page; sizes and layout maths in EditorChrome.h) ----------
         // The tool bar's background, with a line under it.
@@ -86,14 +85,9 @@ namespace sd
         // A round colour swatch as large as fits in `r` with room for the focus ring around it, `glyph`
         // (an icon font character, 0 for none) on it in `ink`, and a ring around it when `selected`.
         void DrawSwatch(const D2D1_RECT_F& r, const D2D1_COLOR_F& colour, wchar_t glyph, const D2D1_COLOR_F& ink, bool selected, ControlState s);
-        // The keyboard focus ring around `r`, kept inside Bounds().
+        // The keyboard focus ring around `r`, kept inside what the target shows.
         void DrawFocusRing(const D2D1_RECT_F& r, float radius);
-        // `r` with its edges on whole device pixels (when the transform only moves), and a line width
-        // in whole pixels: what FillRound and StrokeRound draw with.
-        D2D1_RECT_F Snap(const D2D1_RECT_F& r) const;
-        float PixelWidth(float widthDip) const;
-        // What the target shows, in the current DIPs (infinite under a zoom).
-        D2D1_RECT_F Bounds() const;
+        // On whole device pixels.
         void FillRound(const D2D1_RECT_F& r, const D2D1_COLOR_F& color, float radius);
         void StrokeRound(const D2D1_RECT_F& r, const D2D1_COLOR_F& color, float width, float radius);   // inside `r`
         // `r` filled with `color` where it is inside the rounded rectangle `shape` (a line along a box's edge).
@@ -101,9 +95,9 @@ namespace sd
 
         // ---- The windows' pieces (App Windows page: Settings, History, Rename, the inspector and the
         // questions). Each draws one control in `r`; the window says where and in what state. ----
-        static constexpr float kCardRadius = 6.f;
-        static constexpr float kNavText = 14.f;     // navigation, tabs, a card's title
-        static constexpr float kSmallText = 12.f;   // a card's description, hints
+        static constexpr float kCardRadius = kit::kCardRadius;
+        static constexpr float kNavText = kit::kNavText;
+        static constexpr float kSmallText = kit::kSmallText;
         // A glyph of the icon font, centred in `r`.
         void DrawGlyph(wchar_t glyph, float sizeDip, const D2D1_RECT_F& r, const D2D1_COLOR_F& color);
         // Text that wraps at the width of `r`, from its top; and how tall it is at `width`.
@@ -120,7 +114,7 @@ namespace sd
         // One option of a segmented choice (Windows 11's): a grey track around the options, the
         // selected one raised in the card colour with the accent under it. Each option draws its part
         // of the track, so the options side by side make the whole.
-        enum class Part { Only, First, Middle, Last };
+        using Part = kit::Part;
         void DrawSegment(const D2D1_RECT_F& r, std::wstring_view text, bool selected, Part part, ControlState s);
         float SegmentWidth(std::wstring_view text);
         // A radio button: a round mark, its text, and `detail` after it in the subtle colour.
@@ -153,11 +147,7 @@ namespace sd
         // A small picture of the wheel: `tiles` placed where the real wheel places them
         // (keyboard/WheelLayout.h), in the wheel's own colours (`palette`), tile `hot` in the accent,
         // and `centre` over `detail` in the middle.
-        struct MiniTile
-        {
-            std::wstring label;
-            wchar_t icon = 0;
-        };
+        using MiniTile = kit::MiniTile;
         void DrawMiniWheel(D2D1_POINT_2F centre, float radius, const std::vector<MiniTile>& tiles, int hot, const theme::Palette& palette,
                            std::wstring_view centreText, std::wstring_view detail);
 
@@ -166,6 +156,7 @@ namespace sd
         theme::EditorPalette m_colors{};
         Microsoft::WRL::ComPtr<IDWriteFactory> m_dwrite;
         std::wstring m_textFamily, m_iconFamily;
+        std::unique_ptr<D2DPainter> m_painter;   // on m_target, for KitDrawing.h; null without DirectWrite
         struct CachedBrush
         {
             D2D1_COLOR_F color;
