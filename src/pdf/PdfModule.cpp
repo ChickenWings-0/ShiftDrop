@@ -1,12 +1,10 @@
 #include "pdf/PdfModule.h"
-#include "ImagePipeline.h"
+#include "ImageRecipe.h"
 #include "OutputPath.h"
 #include "PathUtil.h"
 #include "ocr/OcrEngine.h"
 #include "pdf/PdfEditors.h"
 #include "share/Share.h"
-
-#include <windows.h>
 
 #include <filesystem>
 #include <fstream>
@@ -15,7 +13,7 @@ namespace sd::pdf
 {
     EditorHooks& Editors()
     {
-        static EditorHooks hooks;   // MergeWindow.cpp / OrganizeWindow.cpp fill these in at startup
+        static EditorHooks hooks;   // the app fills these in at startup (InstallEditors, PageEditors.h)
         return hooks;
     }
 
@@ -122,6 +120,7 @@ namespace sd::pdf
                 return For(r)->RunBatch(r, runId, sources, stop, progress);
             }
             bool NeedsEditor(const Recipe& r) const override { return For(r)->NeedsEditor(r); }
+            bool EditorAvailable(const Recipe& r, std::wstring* why) const override { return For(r)->EditorAvailable(r, why); }
             void OpenEditor(HWND owner, const Recipe& r, const std::vector<std::wstring>& files,
                             std::function<void(Recipe, std::vector<std::wstring>)> done) const override
             {

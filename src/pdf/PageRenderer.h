@@ -30,6 +30,8 @@ namespace sd::pdf
     {
         // Opens a PDF for rendering; null with `error` set on failure. Blocks; worker thread only.
         std::unique_ptr<IRenderedPdf> (*open)(const std::wstring& path, std::wstring& error) = nullptr;
+        // What the messages call it when it is missing.
+        const wchar_t* name = L"Windows' PDF renderer";
     };
     RenderHooks& Renderer();
 
@@ -39,7 +41,7 @@ namespace sd::pdf
     // Pixel size for a page of w x h points at `dpi`, scaled down so neither side exceeds `maxSide`.
     void PixelSize(double widthPt, double heightPt, double dpi, uint32_t maxSide, uint32_t& widthPx, uint32_t& heightPx);
 
-    // ---- The page view's pictures (OrganizeWindow.cpp) ------------------------------------------
+    // ---- The page view's pictures (PageView.cpp) ------------------------------------------------
 
     // Where a plan item's pixels come from, and the key the page view keeps its pictures under: the
     // edited page's one-page PDF (its page 0) when it has one, else its page of the source file.
