@@ -6,6 +6,7 @@ design decisions behind the main choices are in [adr/](adr/).
 
 - [The big picture](#the-big-picture)
 - [Where the code is](#where-the-code-is)
+- [The platform layer](#the-platform-layer)
 - [Threads](#threads)
 - [The gesture: mouse hook and probe](#the-gesture-mouse-hook-and-probe)
 - [The drop target](#the-drop-target)
@@ -66,27 +67,34 @@ A drop goes through these steps:
 - **`shiftdrop_pdf_ui`**, the PDF Merge window and the page view (Organize, Merge's More…, Edit).
 - **`ShiftDrop.exe`**, **`ShiftDropWorker.exe`** and **`ShiftDrop-Updater.exe`**, plus **`shiftdrop_tests`**.
 
+On Linux, `CMakeLists.txt` hands over to [src/platform/linux/Linux.cmake](../src/platform/linux/Linux.cmake), which
+builds `shiftdrop_core` from the files ported so far and `shiftdrop_tests` (see
+[The platform layer](#the-platform-layer)).
+
 In `src/`, the files at the top level are the core and the gesture UI. Each feature has its own
 folder:
 
 | Path | What's there |
 |---|---|
-| `main.cpp` | `wWinMain`, single instance, the `App` class: gesture state, wheels, batches, tray, command line |
+| `main.cpp` | `wWinMain`, single instance, the `App` class: gesture state, wheels, tray, command line, and the windows `AppCore` asks for |
+| `AppCore` | The app's logic that is the same on every platform, which `App` is built on: what goes on the wheel for the files in hand, what a drop runs, what a finished batch says and records |
+| `WheelTypes.h`, `TopPanel.h` | What is on the wheel, and what a job tells the top panel: plain types between `AppCore` and each platform's windows |
 | `MouseHook` | The `WH_MOUSE_LL` hook |
-| `Overlay`, `Canvas`, `Theme` | The wheel window and how it is drawn |
+| `Overlay`, `Canvas`, `Theme` | The wheel window, what it is drawn into, and the windows' colours |
+| `WheelDrawing`, `PanelDrawing`, `KitDrawing`, `Painter`, `Palette` | How the wheel, the top panel and the windows' controls look, on every platform: drawn from a plain state through `Painter`, which `platform/win/D2DPainter` is with Direct2D, in the brand's colours. Compared with recorded pictures in the tests |
 | `Accent` | The accent colour (Settings › Accent colour): the presets, their light and dark tones, and the one colour every window draws with (unit-tested) |
 | `DropTarget`, `DropDescription`, `VirtualDrop` | The OLE drop target, the drag picture and its badge, files dragged out of browsers and mail |
 | `Island`, `PanelLayout` | The top panel, and its size and layout (unit-tested) |
 | `Accessibility` | The wheel and the top panel for screen readers (UI Automation) |
 | `Action`, `Recipe`, `RecipeStore` | The action registry, recipe parsing, built-in and user recipes |
-| `Engine.h`, `Modules.cpp` | The feature-module interface and the one list of modules |
+| `Engine.h`, `Modules.cpp`, `ModuleRegistry.cpp` | The feature-module interface, the one list of modules (Linux's is `platform/linux/Modules.cpp`) and what the core does with it |
 | `PipelineRunner`, `ImagePipeline`, `ImageHooks.h` | Running a recipe on a file; the fused image pipeline |
 | `Media`, `Ffmpeg` | Video and audio formats and their ffmpeg arguments; the ffmpeg child process |
 | `StagedOutput`, `OutputPath` | Staging, naming and the no-replace commit |
 | `HistoryStore`, `HistoryView`, `Hash`, `Undo`, `HistoryWindow` | SQLite history, what the History window shows, SHA-256, undo, the History window |
 | `JobQueue` | The worker threads |
-| `FileActions`, `FileMove` | Copy, Copy path, Terminal, Move to folder |
-| `Settings`, `Features`, `SettingsPages`, `WheelContents`, `SettingsWindow`, `Startup`, `Tray` | settings.ini, which page and card each setting is on (unit-tested), the Wheel page's chips over the Features store (unit-tested), the Settings window, start with Windows, the tray icon |
+| `FileActions`, `FileMove` | Copy, Copy path, Terminal, Move to folder, Rename (the moving itself is `platform/MoveItems.h`) |
+| `Settings`, `Features`, `SettingsPages`, `WheelContents`, `SettingsWindow`, `Startup`, `Tray`, `TrayMenu`, `TrayPopupMenu` | settings.ini, which page and card each setting is on (unit-tested), the Wheel page's chips over the Features store (unit-tested), the Settings window, start with Windows, the tray icon, what its menu holds (unit-tested, the same on every platform) and that menu as a Win32 popup menu |
 | `DialogWindow`, `EditorFrame` | The one way every window is drawn: real child controls painted by the shared kit (cards, navigation, switches, segmented choices, chips, tabs, drop-downs, fields, sliders, list rows), with focus rings (keyboard only, from the window's UI state), per-monitor DPI, light and dark and the accent. Each control is drawn off screen over its part of the window's own surface (a cached bitmap of the cards and panels behind it) and copied in with GDI, edges on whole pixels |
 | `Ask`, `AskWindow`, `Secret.h` | Questions a running job asks the user (a password, print every row?), the window that asks them in the kit's look, and passwords that wipe themselves |
 | `Log`, `Brand.h`, `AppVersion` (the version, from `VERSION`), `Utf.h`, `Messages.h`, `resource.h`, `ShiftDrop.rc`, `app.manifest` | Plumbing |
@@ -94,7 +102,7 @@ folder:
 | `keyboard/` | Arrow keys and Enter on the wheel, the Explorer-selection hotkey, the right-click entry, wheel layout |
 | `preview/` | The predicted-output card |
 | `inspect/` | The metadata inspector |
-| `shelf/` | The Float shelf and convert-and-carry |
+| `shelf/` | The Float shelf: what it holds and does (`ShelfCore`) and how it looks (`ShelfDrawing`), on every platform, with Windows' window around them (`ShelfWindow`); and convert-and-carry |
 | `formats/` | AVIF, HEIC, SVG and multi-frame images |
 | `pdf/`, `ocr/`, `share/` | The PDF engine and its windows, OCR, the share sheet |
 | `canvas/`, `crop/`, `redact/`, `metadata/`, `sharesafe/`, `imagetools/` | The image editor canvas, Crop, Redact, metadata, Share-safe |
@@ -103,9 +111,51 @@ folder:
 | `docs/`, `sheets/`, `subtitles/`, `officebridge/` | Documents, spreadsheets, subtitles, the Office bridge |
 | `archive/`, `sandbox/` | Archives, the AppContainer launcher and the worker |
 | `rename/`, `toast/` | Rename, Windows toasts |
+| `platform/` | The platform layer: the Win32 calls shared code needs, behind small functions, with Windows' side in `platform/win/` and Linux's in `platform/linux/` ([The platform layer](#the-platform-layer)) |
 
 `tests/` has one GoogleTest file per module (`PdfTests.cpp` for `src/pdf`), plus `TestMain.cpp` and
-shared helpers.
+shared helpers. Cases that hold only on one platform are in `tests/platform/win/` and
+`tests/platform/linux/`.
+
+## The platform layer
+
+ShiftDrop is being ported to Linux ([#96](https://github.com/CoPrime69/ShiftDrop/issues/96)). Shared code
+makes no Win32 calls of its own: where it needs one, it calls a small function named for what it does,
+declared in `src/platform/` (`Ini.h`, `Staging.h`, `Clock.h`, `Errors.h`, `Process.h`, `ProgramRun.h`, `StdioFile.h`,
+`SecureWipe.h`, `Threads.h`, `SvgFonts.h`, `RecycleBin.h`, `MoveItems.h`, `FileNames.h`, `QuestionUi.h`, `FrameFiles.h`, `DraggedFiles.h`, `OwnFiles.h`, `Files.h`, `EntryNames.h`, `CodePages.h`, `CompoundFile.h`, `RichText.h`, `Region.h`, `Editors.h`, `ImageMetadata.h`).
+
+- **Windows** has the bodies in `src/platform/win/`: the Win32 calls, moved there unchanged.
+- **Linux** has them in `src/platform/linux/`, with Linux versions of the few files that are nothing but
+  OS calls (`PathUtil`, `FileIo`, `FileMove`, `TempPath`, `Log`, `Hash`, `Ffmpeg`), named after them. CMake builds one side or
+  the other, so shared files have no `#ifdef _WIN32`.
+- **Types only.** `platform/WinTypes.h` is `<windows.h>` on Windows. Elsewhere it has only the Win32
+  types and error codes shared code names (`HRESULT`, `HWND`, `ERROR_ALREADY_EXISTS`...), with Windows'
+  values, and nothing that imitates a Win32 function. `platform/DrawTypes.h` does the same for Direct2D's
+  colour, point, size and rectangle. A failure on Linux is reported with the Win32 code
+  that means the same (`EEXIST` is `ERROR_ALREADY_EXISTS`), so shared checks hold on both.
+- **One contract.** [tests/PlatformTests.cpp](../tests/PlatformTests.cpp) runs on both platforms and says
+  what every platform's side must do, the never-overwrite rename first.
+- **Pictures on Linux** are decoded and encoded by libjpeg-turbo, libpng, libtiff, giflib and libwebp
+  where Windows has WIC ([src/platform/linux/ImageCodecs.h](../src/platform/linux/ImageCodecs.h)), behind
+  the same `ImageCodecs` and `RunImageRecipeToFile` (`ImageRecipe.h`); AVIF and SVG are the same code on
+  both. The steps, sizes and orientation follow `src/ImagePipeline.cpp`, so a recipe gives the same size
+  of picture on both; the pixels differ a little, as the resamplers and encoders do. Converting an
+  animated GIF or a multi-page TIFF keeps every frame through the same `formats/Frames.cpp`, which reads
+  and writes the frames through `platform/FrameFiles.h` (WIC on Windows, giflib and libtiff on Linux).
+- **Undo on Linux** sends outputs to the freedesktop.org Trash through GIO, as the file manager does, so
+  they can be restored from Files.
+- **The desktop on Linux** is reached over D-Bus with GDBus, which comes with GLib. The tray icon is a
+  StatusNotifierItem whose menu (dbusmenu) is the shared `TrayMenu.h` model; global shortcuts and the
+  accent colour come from the desktop's portals (GlobalShortcuts, Settings). Their tests run against
+  stand-ins on a private bus of their own, never the desktop's.
+- **Linux's folders** follow XDG: settings in `~/.config/ShiftDrop`, history and recipes in
+  `~/.local/share/ShiftDrop`, logs in `~/.local/state/ShiftDrop`, scratch files in
+  `~/.cache/ShiftDrop/tmp` (on disk: Fedora's `/tmp` is in memory).
+
+The Linux app (`src/platform/linux/app`) is a `GtkApplication` with the tray (a StatusNotifierItem), global
+shortcuts, notifications and the desktop's portals. The wheel, the top panel, the Float shelf and the editors are
+drawn by the shared code through `CairoPainter`, as on Windows; Settings, History and Inspect are GTK
+widgets with the same sections, order and words. [BUILDING.md](BUILDING.md#linux) says how to build it.
 
 ## Threads
 
@@ -219,7 +269,8 @@ estimate the output size, or reads ffmpeg's plan for a video and multiplies bitr
 also shows the output name `StagedOutput` will pick and what metadata is lost. Results are cached
 per file, size, modified time and recipe.
 
-**The top panel** ([Island.h](../src/Island.h)) hangs from the top centre of the monitor. It is drawn
+**The top panel** ([Island.h](../src/Island.h), its looks in [PanelDrawing.h](../src/PanelDrawing.h))
+hangs from the top centre of the monitor. It is drawn
 1.4 times the wheel's scale at the same Size setting ([PanelLayout.h](../src/PanelLayout.h)), so it can be
 read at a glance on large screens, and it never gets wider than the screen: on a narrow one the gaps
 shrink first, then the hint goes, and only then are the wheel names shortened. While the
@@ -274,7 +325,7 @@ a named list of steps with parameters, and every slice on the wheel is a recipe,
 
 ## Running a job
 
-When a slice gets a drop, `main.cpp` makes a batch: one history run, one job per file (or one job
+When a slice gets a drop, `AppCore` makes a batch: one history run, one job per file (or one job
 for the whole drop when the engine is a batch engine), on the lane the recipe asks for.
 [PipelineRunner](../src/PipelineRunner.h) runs each job:
 
@@ -308,10 +359,11 @@ folder; `OpenEditorOn` then opens the PDF page editor on those pages, and Save w
 Other questions only come up once a job is running: an archive turns out to be encrypted, a
 spreadsheet bound for PDF has more than 20,000 rows, a GIF bound for a folder of pictures has more
 than 100 frames. The worker asks through [Ask.h](../src/Ask.h): the question is posted to the UI
-thread and shown there (a TaskDialog with command links, or a small password box) while the worker
-waits. The UI thread never waits for a worker, questions are shown one at a time, and the job's stop
-token closes an open question as Cancel, so nothing can deadlock. With no one to ask (the tests), a
-job does what it did before the question existed.
+thread and shown there while the worker waits, in the app's own question window (`AskWindow` on
+Windows), or else in the platform's own (on Windows a TaskDialog with command links, or a small
+password box: `platform/QuestionUi.h`). The UI thread never waits for a worker, questions are shown
+one at a time, and the job's stop token closes an open question as Cancel, so nothing can deadlock.
+With no one to ask (the tests), a job does what it did before the question existed.
 
 ## Writing outputs
 
@@ -432,6 +484,14 @@ its own process ([sandbox/Sandbox.h](../src/sandbox/Sandbox.h)).
 When AppContainer is unavailable (an old or locked-down Windows, or Wine), the worker runs as a
 plain child in the same job and the log says so. `[Sandbox] Archives=0` in settings.ini turns the
 AppContainer off.
+
+**On Linux** the same worker (`engines/ShiftDropWorker`) seals itself before it reads a byte of the
+archive ([platform/linux/Seal.cpp](../src/platform/linux/Seal.cpp)): a list of the few system calls that
+reading and writing open files takes (seccomp), no files by name (Landlock) and an empty network
+namespace. It starts with an empty environment and no open files but the archive and the pipe, and tells
+the app which layers hold. The first is the one that makes it sealed; the other two are extra, for
+systems that have them. Without it the worker runs as a plain child process, and the log says so; `[Sandbox] Archives=0`
+turns the sealing off. Its standard files are `/dev/null`.
 
 **ffmpeg in the sandbox** is optional and off by default (`[Sandbox] Media=1` turns it on). An
 AppContainer process can't open files by name, so the run is rewritten to use handles: the input

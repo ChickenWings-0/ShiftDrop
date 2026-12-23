@@ -1,7 +1,6 @@
 #include "HistoryView.h"
 #include "Strings.h"
-
-#include <windows.h>
+#include "platform/Clock.h"
 
 #include <algorithm>
 #include <format>
@@ -129,9 +128,8 @@ namespace sd::history
 
     LocalTime LocalNow()
     {
-        SYSTEMTIME t{};
-        GetLocalTime(&t);   // RunRecord::started is local time too
-        return { std::chrono::year_month_day{ std::chrono::year{ t.wYear }, std::chrono::month{ t.wMonth }, std::chrono::day{ t.wDay } }, t.wHour, t.wMinute };
+        const auto t = platform::LocalTimeNow();   // RunRecord::started is local time too
+        return { std::chrono::year_month_day{ std::chrono::year{ t.year }, std::chrono::month{ t.month }, std::chrono::day{ t.day } }, t.hour, t.minute };
     }
 
     std::wstring WhenText(std::wstring_view started, const LocalTime& now)
@@ -174,5 +172,51 @@ namespace sd::history
         if (t.day.year() != today.year())
             title += std::format(L" {}", static_cast<int>(t.day.year()));
         return title;
+    }
+
+    std::wstring DetailText(const RunRecord& run)
+    {
+        if (run.items <= 1)
+            return run.recipeLabel;
+        if (run.done < run.items)
+            return std::format(L"{} · {} of {} files", run.recipeLabel, run.done, run.items);
+        return std::format(L"{} · {} files", run.recipeLabel, run.items);
+    }
+
+    std::vector<std::wstring> ActionChoices(const std::vector<RunRecord>& runs, const std::wstring& picked)
+    {
+        auto actions = Actions(runs);
+        if (!picked.empty() && std::find(actions.begin(), actions.end(), picked) == actions.end())
+            actions.push_back(picked);
+        return actions;
+    }
+
+    std::wstring StatusText(size_t shown, size_t total)
+    {
+        if (total == 0)
+            return L"Nothing here yet: every file job shows up here.";
+        if (shown == 0)
+            return L"No run matches the search and filters.";
+        if (shown < total)
+            return std::format(L"{} of {} runs", shown, total);
+        return {};
+    }
+
+    std::vector<std::wstring> FilesToShow(const std::vector<ItemRecord>& items, bool (*exists)(const std::wstring& path))
+    {
+        std::vector<std::wstring> outputs, sources;
+        for (const auto& item : items)
+        {
+            if (item.status == status::Done && !item.output.empty() && exists(item.output))
+                outputs.push_back(item.output);
+            else if (exists(item.source))
+                sources.push_back(item.source);
+        }
+        return !outputs.empty() ? outputs : sources;
+    }
+
+    std::wstring ClearedText(int cleared)
+    {
+        return cleared == 1 ? std::wstring(L"Cleared 1 run. No file was changed.") : std::format(L"Cleared {} runs. No file was changed.", cleared);
     }
 }

@@ -11,6 +11,8 @@ namespace sd
 {
     // Lower-case copy with towlower, in the C locale the app runs in: file names, extensions, key names.
     std::wstring Lower(std::wstring_view s);
+    // The same for the letters of every alphabet, for what people type to find a name.
+    std::wstring LowerAnyLetter(std::wstring s);
     // Lower-case copy of the ASCII letters only (A-Z): format names, XML and HTML keywords.
     std::string AsciiLower(std::string_view s);
 
@@ -20,6 +22,12 @@ namespace sd
 
     // Equal ignoring case the way NTFS compares names (ordinal, no locale).
     bool EqualsNoCase(std::wstring_view a, std::wstring_view b);
+
+    // A letter of any script; a letter or a digit; a lower-case letter. As Windows' IsCharAlphaW,
+    // IsCharAlphaNumericW and IsCharLowerW tell them, with no locale.
+    bool IsLetter(wchar_t c);
+    bool IsLetterOrDigit(wchar_t c);
+    bool IsLowerCaseLetter(wchar_t c);
 
     // A search box's query as its words, lower-case (Lower), split at whitespace.
     std::vector<std::wstring> SearchWords(std::wstring_view query);

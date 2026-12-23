@@ -1,9 +1,12 @@
 #pragma once
 #include "Overlay.h"
+#include "PanelDrawing.h"
 #include "PanelLayout.h"
 #include "PanelWindow.h"
 #include "Settings.h"
 #include "Theme.h"
+#include "TopPanel.h"
+#include "platform/win/D2DPainter.h"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -31,28 +34,9 @@ namespace sd
     // (WS_EX_TRANSPARENT) except while it shows a result, so it never gets in the way of the
     // window under it, and it is never a drop target. Screen readers hear its progress and results
     // (Accessibility.h).
-    class Island : private PanelWindow
+    class Island : private PanelWindow, public TopPanel
     {
     public:
-        enum class Outcome { Success, Partial, Failure };
-
-        // Convert-and-carry: what a finished job's result offers. Each is optional; the code behind them
-        // lives with the Float shelf (src/shelf/Carry.h). A result with any of them has its buttons at
-        // its end, left to right: Open, Show in folder, Float, Copy, and × (put the panel away).
-        struct ResultActions
-        {
-            std::function<void()> drag;              // the result was dragged: drag the outputs out (modal)
-            std::function<void()> open;              // the Open button: the file itself in its default app
-            std::function<void()> reveal;            // the Show in folder button (a click on the result does it too)
-            std::function<std::wstring()> toShelf;   // the Float button; returns the line shown afterwards
-            std::function<std::wstring()> copy;      // the Copy button; returns the line shown afterwards
-            size_t files;                            // how many outputs they carry ("drag the files out"); 0 in ResultActions{}
-            bool Any() const { return drag || open || reveal || toShelf || copy; }
-        };
-        // The result's buttons, in their order.
-        enum class Button { Open, Reveal, Float, Copy, Dismiss };
-        static std::vector<Button> ButtonsFor(const ResultActions& actions);
-
         Island(HINSTANCE instance, std::vector<WheelRing> rings, std::function<void()> onClick);
         ~Island();
         Island(const Island&) = delete;
@@ -66,45 +50,40 @@ namespace sd
         void ShowSwitcher(int ring, HMONITOR monitor);   // a wheel opened on `monitor`
         void SetRing(int ring);
         void SetRings(std::vector<WheelRing> rings);   // the tray's Features menu changed the sections
-        void HideSwitcher();                             // the wheel closed and nothing was dropped
+        void HideSwitcher() override;                    // the wheel closed and nothing was dropped
         // "Converting 4 files…". With `onCancel`, the panel shows a × that calls it (once).
-        void ShowProgress(const std::wstring& title, size_t total, std::function<void()> onCancel = {});
+        void ShowProgress(const std::wstring& title, size_t total, std::function<void()> onCancel = {}) override;
         // Files finished so far; a fraction moves the bar within the current file (video, audio).
-        void SetProgress(double done);
+        void SetProgress(double done) override;
         // Runs the panel's own animation timer while the UI thread is busy with something long that
         // can't leave it (saving files dragged out of a browser, inside the drop).
         void Pump();
         // With `actions`, the result can be dragged out and has Float and Copy buttons; it stays while
         // the mouse is over it.
-        void ShowResult(Outcome outcome, const std::wstring& title, const std::wstring& subtitle, ResultActions actions = {});
+        void ShowResult(Outcome outcome, const std::wstring& title, const std::wstring& subtitle, ResultActions actions = {}) override;
 
     private:
-        enum class State { Hidden, Switcher, Progress, Result };
+        friend struct PanelPictures;   // the tests of how it looks set its state and draw it
+        using State = panel::View;
+        using Button = panel::Button;
 
         static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
         void Present(State state, HMONITOR monitor);
         void Retract();
         void Layout(HMONITOR monitor);
+        void Measure(float workWidth);                // the window's size at m_scale on a screen this wide
         void SetClickThrough(bool through);
         void Animate();
         void OnFrame();
-        float ContentWidth() const;
-        float ContentHeight() const;
-        panel::Switcher FitSwitcher() const;          // the tabs measured and fitted to the screen
         void OnMouse(UINT msg, POINT pt);
         void OnResultMouse(UINT msg, POINT pt);
         int ActionAt(POINT pt) const;                 // index into m_buttons, or -1
         size_t ActionCount() const { return m_buttons.size(); }
         void Run(size_t button);                      // a result's button was clicked
-        std::wstring ResultLine() const;              // the subtitle, or a hint while hovered
-        bool TwoLines() const;                        // the result has a second line (or a hint for one)
-        std::wstring DragHint() const;
 
-        bool EnsureTextFormats();
+        panel::PanelState Now() const;                // this moment, for PanelDrawing
         void Render();
-        void DrawSwitcher(const D2D1_RECT_F& box, float alpha);
-        void DrawProgress(const D2D1_RECT_F& box, float alpha);
-        void DrawResult(const D2D1_RECT_F& box, float alpha);
+        void DrawPanel();                             // between Canvas::Begin and End
 
         HINSTANCE m_instance;
         std::vector<WheelRing> m_rings;
@@ -114,8 +93,7 @@ namespace sd
 
         wil::unique_hwnd m_hwnd;
         std::unique_ptr<a11y::TextElement> m_a11y;   // after m_hwnd: goes first
-        Microsoft::WRL::ComPtr<IDWriteTextFormat> m_tabFont, m_tabIconFont, m_hintFont, m_titleFont, m_countFont, m_doneFont, m_subFont, m_statusIconFont,
-            m_cancelFont, m_actionFont;
+        std::unique_ptr<D2DPainter> m_painter;
 
         // Layout, window pixels.
         HMONITOR m_monitor = nullptr;
@@ -128,8 +106,6 @@ namespace sd
         theme::Pixels m_backdropPx;
         float m_backdropStep = 1.f;
         RECT m_backdropRect{};
-        Microsoft::WRL::ComPtr<ID2D1Bitmap> m_backdrop;
-        unsigned m_backdropGeneration = 0;
 
         // Content.
         State m_state = State::Hidden;
