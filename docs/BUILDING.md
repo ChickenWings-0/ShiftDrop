@@ -13,6 +13,7 @@ this page disagree, CI is right and this page needs a fix.
 - [Build the installer](#build-the-installer)
 - [Build ffmpeg yourself](#build-ffmpeg-yourself)
 - [How CI fits together](#how-ci-fits-together)
+- [Linux](#linux)
 - [When something goes wrong](#when-something-goes-wrong)
 
 ## What you need
@@ -20,7 +21,8 @@ this page disagree, CI is right and this page needs a fix.
 - Windows 10 22H2 or Windows 11, 64-bit.
 - [Visual Studio 2022](https://visualstudio.microsoft.com/) (Community is fine) with the
   **Desktop development with C++** workload. It brings MSVC, the Windows SDK and CMake 3.24 or later.
-  ShiftDrop only builds with MSVC; CMake stops with an error on any other compiler.
+  On Windows ShiftDrop only builds with MSVC; CMake stops with an error on any other compiler. (The
+  Linux build of the core is [below](#linux).)
 - [Git](https://git-scm.com/).
 - For the installer only: [Inno Setup 6.3 or later](https://jrsoftware.org/isinfo.php).
 
@@ -180,6 +182,14 @@ tests in [tests/](../tests), one file per module, and they run without a person 
 skip themselves when the PC lacks what they need: the media tests without `ffmpeg.exe`, the OCR tests
 when Windows OCR is not usable, the PDF rendering tests without Windows' PDF renderer.
 
+The looks of the wheel, the top panel, the Float shelf and the windows' controls are compared with
+recorded pictures ([tests/platform/win/pictures](../tests/platform/win/pictures)). They are of CI's
+Windows Server 2022, whose fonts are not Windows 11's, so on your PC those tests skip themselves; CI
+always runs them. When one fails there, the run has the pictures that came out different
+(`different-pictures`). For a change of look that is meant, record them again on that Windows: set
+`SHIFTDROP_RECORD_PICTURES` to a folder, run `shiftdrop_tests --gtest_filter=*Drawing.*`, and commit
+what it writes.
+
 When `build\engines\ffmpeg.exe` existed at configure time, CTest hands it to the tests through
 `SHIFTDROP_FFMPEG`. If you fetched ffmpeg after configuring, configure again.
 
@@ -276,9 +286,27 @@ sure. The output folder gets:
 
 Put that folder at `build\ffmpeg-custom` on the Windows side and run `./scripts/get-ffmpeg.ps1`.
 
+**For Linux**, [scripts/build-ffmpeg-linux.sh](../scripts/build-ffmpeg-linux.sh) builds the Linux
+app's `ffmpeg` natively. It reads the pinned sources from `build-ffmpeg.sh` without changing it, so
+both are built from the same versions, and the list from `ffmpeg-components.txt`, less what only
+Windows has (Media Foundation, DXVA2, Direct3D 11, and AMF and QSV, which would need VA-API's
+library). The libraries are linked in and glibc is linked dynamically, so it needs nothing installed
+but a glibc at least as new as the one it was built with (`check-ffmpeg.sh` says which;
+`MAX_GLIBC=2.34` makes a newer one fail it): build it on the oldest system it is for. On Fedora, or in
+a `fedora:44` container as CI does:
+
+```bash
+sudo dnf install gcc gcc-c++ libstdc++-static make nasm meson ninja-build cmake pkgconf autoconf automake libtool git curl xz diffutils
+scripts/build-ffmpeg-linux.sh   # into build/ffmpeg-work-linux and build/ffmpeg-linux
+scripts/check-ffmpeg.sh build/ffmpeg-linux/ffmpeg   # everything the app needs, LGPL-only, nothing but glibc
+SHIFTDROP_FFMPEG=$PWD/build/ffmpeg-linux/ffmpeg ctest --preset linux-gcc   # with the media tests
+```
+
+A source the pins add stops the Linux build until `build-ffmpeg-linux.sh` builds it or leaves it out.
+
 To add a codec, format or filter, add its name to `ffmpeg-components.txt`. The `FfmpegComponents`
 unit tests check that the list covers every name the app's argument builders use, and CI rebuilds
-ffmpeg whenever the list or the script changes. [scripts/time-ffmpeg.ps1](../scripts/time-ffmpeg.ps1)
+ffmpeg whenever the list or the script changes (the Linux one also when the pins change). [scripts/time-ffmpeg.ps1](../scripts/time-ffmpeg.ps1)
 times two builds against each other with the app's own arguments:
 
 ```powershell
@@ -423,6 +451,36 @@ Fixed, Removed); each release gets its own `## [X.Y.Z] - <date>` section.
 2. Merge it. The push to main builds the release (`SHIFTDROP_RELEASE=ON`, plain `0.8.0`) and
    publishes `v0.8.0` with `ShiftDrop-Setup-0.8.0.exe`; nothing else to do. Every build after it is
    `0.8.1-dev.N+<commit>`.
+
+## Linux
+
+The Linux port ([#96](https://github.com/CoPrime69/ShiftDrop/issues/96)) builds the core library and its
+unit tests so far; there is no Linux app yet. It uses the distro's own libraries, not vcpkg, with GCC 13
+or Clang 17 or later. On Fedora:
+
+```bash
+sudo dnf install gcc-c++ clang cmake ninja-build git \
+  sqlite-devel json-devel qpdf-devel zlib-ng-compat-devel miniz-devel pugixml-devel md4c-devel gtest-devel gmock-devel \
+  turbojpeg-devel libpng-devel libtiff-devel giflib-devel libwebp-devel libavif-devel lunasvg-devel fontconfig-devel \
+  glib2-devel libarchive-devel dbus-daemon
+cmake --preset linux-gcc      # or linux-clang
+cmake --build --preset linux-gcc
+ctest --preset linux-gcc
+```
+
+The tray, shortcut and desktop-settings tests start a D-Bus of their own with `dbus-daemon`, and skip
+without it. One test makes a PDF with LibreOffice, and skips when it isn't installed
+(`sudo dnf install libreoffice-writer`).
+
+The Linux presets show only on Linux; `linux-ci` is CI's (Release, every compile through sccache).
+[src/platform/linux/Linux.cmake](../src/platform/linux/Linux.cmake) lists what the Linux build compiles:
+the shared files that need nothing from Windows but types, and the Linux side of the platform layer
+([ARCHITECTURE.md](ARCHITECTURE.md#the-platform-layer)). Settings, history and logs go in the XDG
+folders (`~/.config/ShiftDrop`, `~/.local/share/ShiftDrop`, `~/.local/state/ShiftDrop`).
+
+[.github/workflows/linux.yml](../.github/workflows/linux.yml) builds and tests it in a `fedora:44`
+container: with GCC on pull requests that change `src/`, `tests/`, the CMake files or the ffmpeg build
+scripts, and with GCC and Clang on pushes to `main`. Like `macos.yml`, it is separate from `ci.yml` and not a required check.
 
 ## When something goes wrong
 
